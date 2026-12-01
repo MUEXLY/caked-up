@@ -1,0 +1,32 @@
+{
+  "seed": 2025,
+  "n_observations": 10,
+  "n_simulations": 50,
+  "noise_fraction_of_clean_observation_sd": 0.03,
+  "observation_noise_sd": 0.004933497112434816,
+  "simulation_design": "Three-dimensional randomized Latin hypercube over x and two theta parameters; even-sized designs are marginally symmetric.",
+  "domain": {
+    "x": [
+      0.0,
+      1.0
+    ],
+    "theta1": [
+      -1.0,
+      1.0
+    ],
+    "theta2": [
+      -1.0,
+      1.0
+    ]
+  },
+  "theta_base": [
+    1.3322676295501878e-17,
+    2.220446049250313e-18
+  ],
+  "known_theta_form": "trig_funct",
+  "known_theta_functions": [
+    "sin",
+    "cos"
+  ],
+  "simulator": "(1 + 0.8*x)*theta1 + (1.5 - x)*theta2 + 0.25*theta1*theta2 + 0.3*sin(2*pi*x)"
+}

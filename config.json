@@ -9,6 +9,13 @@
 
         "posterior_predictive_samples": 200,
 
+        "multi_chain_settings": {
+            "enabled": true,
+            "n_chains": 3,
+            "initialize_from_prior": true,
+            "random_seed": 2025
+        },
+
         "theta_settings": {
             "theta_initialization":"fixed",
 
@@ -37,12 +44,27 @@
         },
 
         "orthogonalization_settings":{
+            "delta_eta": {
+                "method": "basis_projection",
+                "settings": {
+                    "enabled": true,
+                    "theta_epsilon": 1e-2
+                }
+            },
+            "kappa": {
+                "method": "basis_projection",
+                "settings": {
+                    "enabled": true,
+                    "theta_epsilon": 1e-2,
+                    "pinv_rcond": 1e-10
+                }
+            },
 
-            "orthogonalize_delta_eta": true,
-
-            "orthogonalize_kappa": true,
-
-            "theta_epsilon": 1e-2
+            "prior_conditioning_settings": {
+                "orthogonalize_delta_eta": true,
+                "orthogonalize_kappa": true,
+                "theta_epsilon": 1e-2
+            }
         },
 
         "sigma2_prior_val": 0.002,
@@ -267,7 +289,15 @@
 
             "emulator_sensitivity_pca": true,
 
-            "emulator_sensitivity_pca_filename": "emulator_sensitivity_pca.png"
+            "emulator_sensitivity_pca_filename": "emulator_sensitivity_pca.png",
+
+            "emulator_sensitivity_profiles": true,
+
+            "emulator_sensitivity_profiles_filename": "emulator_sensitivity_profiles.png",
+
+            "kappa_confounding_trace": true,
+
+            "kappa_confounding_trace_filename": "kappa_confounding_trace.png"
             ,
             "hyperprior_updates": true,
 

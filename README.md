@@ -226,12 +226,20 @@ to the utilized $\theta^0$ value, identify the corresponding $\theta$ parameter,
 and annotate the physical $\theta^0$ used for initialization. Normalized
 diagnostics show the same range in normalized coordinates.
 
-The emulator sensitivity diagnostics can be enabled in
-`output_settings.figure_options` with `emulator_sensitivity_boxplot` and
-`emulator_sensitivity_pca`. Both diagnostics use finite-difference derivatives
-of the trained emulator with respect to the normalized calibration parameters.
-The boxplot ranks the absolute local sensitivities by median magnitude; the PCA
-figure shows the principal directions of the standardized sensitivity vectors.
+The emulator sensitivity profile is written by default for both IB and IBFU as
+`emulator_sensitivity_profiles.png`, with sampled values in the adjacent CSV.
+It shows finite-difference derivatives of the fitted emulator with respect to
+each physical calibration parameter, along each application-domain coordinate,
+evaluated at the simulator-design center. Set
+`output_settings.figure_options.emulator_sensitivity_profiles` to `false` to
+disable it. Optional analytical curves can be overlaid by setting
+`output_settings.emulator_sensitivity_reference` to one function specification
+per calibration parameter; supported functions are `exp`, `sin`, and `cos`.
+
+The other emulator sensitivity diagnostics remain optional:
+`emulator_sensitivity_boxplot` ranks absolute local sensitivities by median
+magnitude, while `emulator_sensitivity_pca` shows principal directions of
+standardized sensitivity vectors.
 
 The GP hyperparameter diagnostics can be enabled with
 `hyperprior_updates`. The resulting figure overlays each MCMC trace with the
@@ -252,6 +260,32 @@ Each frame shows the cumulative posterior mean and uncertainty for every
 predictive response against the observations. Use
 `calibration_prediction_animation_space` to select `"physical"` or
 `"normalized"` units.
+
+## Independent MCMC chains
+
+Both standalone frameworks use
+`calibration_settings.multi_chain_settings` to control repeatability runs.
+The defaults enable three independently seeded chains, each initialized with
+discrepancy fields drawn using the configured prior covariance (exact for GP
+fields and covariance-scaled for other shrinkage priors). Set
+`n_chains` to change the number of runs, or set `enabled` to `false` for a
+single-chain calibration. Set `random_seed` to reproduce the chain starts;
+the emulator fit uses the same seed across chains so differences reflect
+starting states and MCMC variability.
+
+Each chain writes results under `results/chains/chain_NN/results/` and figures
+under `figures/chains/chain_NN/`. The parent output directory also receives
+`multichain_kappa_field_overlay.png`,
+`multichain_kappa_trace_overlay.png`, and
+`multichain_posterior_predictive_overlay.png`, plus
+`multichain_kappa_confounding_trace_overlay.png`, together with a manifest of
+chain seeds and output paths. Each chain saves `kappa_confounding_trace.csv`
+and, by default, `kappa_confounding_trace.png`. These record the off-diagonal entries
+\(B_{jk} = (\operatorname{pinv}(G) D_k \kappa_k)_j\) at each MCMC iteration;
+the plot can be disabled with
+`output_settings.figure_options.kappa_confounding_trace`. The orthogonality
+comparison test also overlays the individual chains in its method-by-method
+kappa field figure.
 
 ## External Validation
 
@@ -419,8 +453,27 @@ python3 sensitivity_analysis/post_process_orthogonality_sensitivity.py
 
 Edit `sensitivity_analysis/orthogonality_sensitivity_config.json` to change the
 base config, study definitions, or array concurrency. The generated configs
-explicitly set `orthogonalize_kappa` and `orthogonalize_delta_eta` for each
-study/case, while preserving all other calibration settings.
+explicitly set the `enabled` flags in the `kappa` and `delta_eta` method
+blocks for each study/case, while preserving all other calibration settings.
+
+## Synthetic Orthogonality Data
+
+Run `synthetic_problem_generator.ipynb` to create paired IB and IBFU cases
+under `synthetic_datasets/theta_contribution_overlap/` at contribution
+correlations 0, 0.25, 0.5, 0.75, and 1. Each case uses 50 simulator runs,
+10 noisy observations across one complete `x` period (`[0, 2π)`), and
+`sin(x)` / `cos(x)` kappa fields centered on the equally spaced observation
+grid, so each field has zero mean. Cross-validation configs include the
+matching theta offsets from the simulator baseline. The total simulator
+response equation is unchanged; only the kappa fields are guaranteed
+zero-mean. The notebook summarizes target versus realized correlation; each
+case also includes `known_kappa.csv`.
+
+The overlap is the Pearson correlation between the additive theta-specific
+simulator contributions across LHS runs; the theta interaction term is
+excluded. Each theta marginal remains LHS-stratified, while theta2 values are
+paired with theta1 to control the contribution correlation. To generate one
+case from the CLI, pass `--contribution-overlap` with a value from 0 to 1.
 
 ## Sequential Calibration
 
@@ -482,7 +535,44 @@ The orthogonalization procedure includes:
 - Projection between discrepancy subspaces
 - Jacobian evaluation across the application domain
 - PCA-based dimensionality reduction and decorrelation
-- Independent configuration toggles for `orthogonalize_delta_eta` and `orthogonalize_kappa`
+- Independent `delta_eta` and `kappa` method selectors and settings
+
+Orthogonalization methods and their settings are configured separately for
+`delta_eta` and `kappa`. This avoids using the same method key for two
+independent components and leaves room for future method-specific settings.
+To test weighted sensitivity projection, set `kappa.method` to
+`weighted_sensitivity_projection` and enable it in that component's `settings`.
+Its fixed sensitivity basis is evaluated once at the initial theta, and
+`pinv_rcond` controls the pseudoinverses used in the projection. The diagnostic
+`kappa_orthogonality_diagnostics.png` compares `||A_k^T kappa_k||` before and
+after each projection.
+
+The weighted projection uses each prior's current covariance: GP kernel
+covariance, Laplace variance for lasso, a ridge-regularized Gaussian
+approximation to the fused-lasso graph precision, and conditional diagonal
+variances for horseshoe and spike-slab.
+Existing flat-format configs remain readable; new configs should use the
+component-specific format shown below.
+
+```json
+"orthogonalization_settings": {
+  "delta_eta": {
+    "method": "basis_projection",
+    "settings": {
+      "enabled": true,
+      "theta_epsilon": 1e-2
+    }
+  },
+  "kappa": {
+    "method": "weighted_sensitivity_projection",
+    "settings": {
+      "enabled": true,
+      "theta_epsilon": 1e-2,
+      "pinv_rcond": 1e-10
+    }
+  }
+}
+```
 
 ---
 

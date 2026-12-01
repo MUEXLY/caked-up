@@ -31,6 +31,95 @@ def safe_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-.")
 
 
+def configure_case_orthogonality(
+    orthogonalization: dict,
+    case: dict,
+) -> None:
+    if not isinstance(orthogonalization, dict):
+        raise ValueError("orthogonalization_settings must be an object")
+    legacy_basis_settings = orthogonalization.get(
+        "basis_projection_settings",
+        orthogonalization,
+    )
+    if not isinstance(legacy_basis_settings, dict):
+        raise ValueError("basis_projection_settings must be an object")
+
+    delta_eta = orthogonalization.get("delta_eta")
+    if delta_eta is None:
+        delta_eta = {
+            "method": orthogonalization.get("method", "basis_projection"),
+            "settings": {
+                "enabled": legacy_basis_settings.get(
+                    "orthogonalize_delta_eta", True
+                ),
+                "theta_epsilon": legacy_basis_settings.get(
+                    "theta_epsilon", 1e-2
+                ),
+            },
+        }
+    if not isinstance(delta_eta, dict):
+        raise ValueError("orthogonalization_settings.delta_eta must be an object")
+    delta_method = delta_eta.get("method", "basis_projection")
+    if not isinstance(delta_method, str):
+        raise ValueError("delta_eta method must be a string")
+    if delta_method != "basis_projection":
+        raise ValueError(
+            "Orthogonality sensitivity cases currently support only "
+            "delta_eta.method='basis_projection'"
+        )
+    delta_settings = delta_eta.setdefault("settings", {})
+    if not isinstance(delta_settings, dict):
+        raise ValueError(
+            "orthogonalization_settings.delta_eta.settings must be an object"
+        )
+    delta_settings.pop("orthogonalize_delta_eta", None)
+    delta_settings["enabled"] = case["orthogonalize_delta_eta"]
+
+    kappa = orthogonalization.get("kappa")
+    if kappa is None:
+        legacy_kappa_settings = orthogonalization.get(
+            "kappa_method_settings", {}
+        )
+        if not isinstance(legacy_kappa_settings, dict):
+            raise ValueError("kappa_method_settings must be an object")
+        kappa = {
+            "method": orthogonalization.get("kappa_method", "basis_projection"),
+            "settings": copy.deepcopy(legacy_kappa_settings),
+        }
+        if kappa["method"] == "basis_projection":
+            kappa["settings"].setdefault(
+                "enabled",
+                legacy_basis_settings.get("orthogonalize_kappa", True),
+            )
+    if not isinstance(kappa, dict):
+        raise ValueError("orthogonalization_settings.kappa must be an object")
+    kappa_method = kappa.get("method", "basis_projection")
+    if not isinstance(kappa_method, str):
+        raise ValueError("kappa method must be a string")
+    kappa_settings = kappa.setdefault("settings", {})
+    if not isinstance(kappa_settings, dict):
+        raise ValueError("orthogonalization_settings.kappa.settings must be an object")
+    kappa_settings.pop("orthogonalize_kappa", None)
+    if kappa_method in {
+        "basis_projection",
+        "weighted_sensitivity_projection",
+    }:
+        kappa_settings["enabled"] = case["orthogonalize_kappa"]
+
+    orthogonalization["delta_eta"] = delta_eta
+    orthogonalization["kappa"] = kappa
+    for legacy_key in (
+        "method",
+        "basis_projection_settings",
+        "kappa_method",
+        "kappa_method_settings",
+        "orthogonalize_kappa",
+        "orthogonalize_delta_eta",
+        "theta_epsilon",
+    ):
+        orthogonalization.pop(legacy_key, None)
+
+
 def main() -> None:
     sweep_path = SCRIPT_DIR / "orthogonality_sensitivity_config.json"
     with sweep_path.open("r", encoding="utf-8") as stream:
@@ -129,8 +218,7 @@ def main() -> None:
                 orthogonalization = config.setdefault(
                     "calibration_settings", {}
                 ).setdefault("orthogonalization_settings", {})
-                orthogonalization["orthogonalize_kappa"] = case["orthogonalize_kappa"]
-                orthogonalization["orthogonalize_delta_eta"] = case["orthogonalize_delta_eta"]
+                configure_case_orthogonality(orthogonalization, case)
 
                 run_name = safe_name(case["id"])
                 result_dir = output_root / study_name / f"{run_name}_repeat_{repeat:02d}"

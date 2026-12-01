@@ -20,6 +20,54 @@ except ImportError:  # direct execution from frameworks/integrated_delta
     )
 
 
+def normalize_observation_data(model_data, observation_data):
+    """Scale observations with the simulator's input and output transforms."""
+    normalized = observation_data.copy()
+    model_domains = [
+        column for column in model_data.columns if column.startswith("x_")
+    ]
+    observation_domains = [
+        column for column in observation_data.columns if column.startswith("x_")
+    ]
+    model_outputs = [
+        column for column in model_data.columns if column.startswith("y_")
+    ]
+    observation_outputs = [
+        column for column in observation_data.columns if column.startswith("xi_")
+    ]
+    if len(model_domains) != len(observation_domains):
+        raise ValueError("Model and observation domain dimensions differ")
+    if len(model_outputs) != len(observation_outputs):
+        raise ValueError("Model and observation response dimensions differ")
+
+    for model_column, observation_column in zip(
+        model_domains, observation_domains
+    ):
+        lower = float(model_data[model_column].min())
+        scale = float(model_data[model_column].max() - lower)
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(
+                f"Model domain {model_column} must have a positive finite range"
+            )
+        normalized[observation_column] = (
+            observation_data[observation_column] - lower
+        ) / scale
+
+    for model_column, observation_column in zip(
+        model_outputs, observation_outputs
+    ):
+        center = float(model_data[model_column].mean())
+        scale = float(model_data[model_column].std())
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(
+                f"Model response {model_column} must have a positive finite standard deviation"
+            )
+        normalized[observation_column] = (
+            observation_data[observation_column] - center
+        ) / scale
+    return normalized
+
+
 def build_kappa_hyperpriors(configured_priors, dtheta):
     """Build per-kappa log-normal priors for rho and sigma.
 
@@ -82,6 +130,125 @@ def build_kappa_hyperpriors(configured_priors, dtheta):
             },
         })
     return result
+
+
+def get_delta_eta_orthogonalization_settings(calibration_settings):
+    settings = calibration_settings.get("orthogonalization_settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("orthogonalization_settings must be an object")
+
+    component = settings.get("delta_eta")
+    if component is not None:
+        if not isinstance(component, dict):
+            raise ValueError("orthogonalization_settings.delta_eta must be an object")
+        method = component.get("method", "basis_projection")
+        method_settings = component.get("settings", {})
+        if not isinstance(method_settings, dict):
+            raise ValueError(
+                "orthogonalization_settings.delta_eta.settings must be an object"
+            )
+        enabled = bool(
+            method_settings.get(
+                "enabled",
+                method_settings.get("orthogonalize_delta_eta", True),
+            )
+        )
+        theta_epsilon = float(method_settings.get("theta_epsilon", 1e-4))
+    else:
+        method = settings.get("method", "basis_projection")
+        method_settings = settings.get("basis_projection_settings", settings)
+        if not isinstance(method_settings, dict):
+            raise ValueError("basis_projection_settings must be an object")
+        enabled = bool(method_settings.get("orthogonalize_delta_eta", False))
+        theta_epsilon = float(method_settings.get("theta_epsilon", 1e-4))
+
+    if not isinstance(method, str):
+        raise ValueError("delta_eta method must be a string")
+    if method != "basis_projection":
+        raise ValueError(
+            f"Unsupported delta_eta orthogonalization method: {method!r}"
+        )
+    if theta_epsilon <= 0:
+        raise ValueError("delta_eta theta_epsilon must be positive")
+
+    return {
+        "method": method,
+        "enabled": enabled,
+        "orthogonalize_delta_eta": enabled,
+        "theta_epsilon": theta_epsilon,
+    }
+
+
+def get_basis_projection_settings(calibration_settings):
+    """Compatibility wrapper for callers using the legacy helper name."""
+    normalized = get_delta_eta_orthogonalization_settings(calibration_settings)
+    orthogonalization = calibration_settings.get(
+        "orthogonalization_settings", {}
+    )
+    if "delta_eta" not in orthogonalization:
+        return orthogonalization.get(
+            "basis_projection_settings",
+            orthogonalization,
+        )
+    settings = dict(orthogonalization["delta_eta"].get("settings", {}))
+    settings["orthogonalize_delta_eta"] = normalized["enabled"]
+    return settings
+
+def get_kappa_orthogonalization_settings(calibration_settings):
+    settings = calibration_settings.get("orthogonalization_settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("orthogonalization_settings must be an object")
+    component = settings.get("kappa")
+    if component is not None:
+        if not isinstance(component, dict):
+            raise ValueError("orthogonalization_settings.kappa must be an object")
+        method = component.get("method", "basis_projection")
+        method_settings = component.get("settings", {})
+        basis_enabled = True
+        basis_theta_epsilon = 1e-4
+    else:
+        basis_settings = settings.get(
+            "basis_projection_settings",
+            settings,
+        )
+        if not isinstance(basis_settings, dict):
+            raise ValueError("basis_projection_settings must be an object")
+        method = settings.get("kappa_method", "basis_projection")
+        method_settings = settings.get("kappa_method_settings", {})
+        basis_enabled = basis_settings.get("orthogonalize_kappa", True)
+        basis_theta_epsilon = basis_settings.get("theta_epsilon", 1e-4)
+    if not isinstance(method_settings, dict):
+        raise ValueError("kappa method settings must be an object")
+    if not isinstance(method, str):
+        raise ValueError("kappa method must be a string")
+
+    if method == "basis_projection":
+        enabled = bool(
+            method_settings.get(
+                "enabled",
+                basis_enabled,
+            )
+        )
+    elif method == "weighted_sensitivity_projection":
+        enabled = bool(method_settings.get("enabled", True))
+    else:
+        raise ValueError(f"Unsupported kappa orthogonalization method: {method!r}")
+
+    theta_epsilon = float(
+        method_settings.get("theta_epsilon", basis_theta_epsilon)
+    )
+    pinv_rcond = float(method_settings.get("pinv_rcond", 1e-10))
+    if theta_epsilon <= 0:
+        raise ValueError("kappa theta_epsilon must be positive")
+    if pinv_rcond < 0:
+        raise ValueError("kappa pinv_rcond must be non-negative")
+
+    return {
+        "method": method,
+        "enabled": enabled,
+        "theta_epsilon": theta_epsilon,
+        "pinv_rcond": pinv_rcond,
+    }
 
 
 def hyperprior_mean(prior):
@@ -234,11 +401,26 @@ def run_delta_sampler(
     observable_labels=None,
     parameter_transforms=None,
     observable_transforms=None,
+    orthogonalize_kappa=False,
+    theta_epsilon=1e-4,
+    weighted_kappa_projection=False,
+    pinv_rcond=1e-10,
 ):
     """Run the discrepancy sampler for one calibration training subset."""
     x_obs = np.asarray(x_obs, dtype=float)
     y_obs = np.asarray(y_obs, dtype=float).ravel()
-    delta = np.zeros((dtheta, len(x_obs)))
+    if orthogonalize_kappa:
+        basis = compute_kappa_basis(x_obs, theta, gp_eta, theta_epsilon)
+    else:
+        basis = np.eye(dtheta)
+    if weighted_kappa_projection:
+        _, confounding_bases = compute_kappa_confounding_bases(
+            x_obs, theta, gp_eta, theta_epsilon, pinv_rcond
+        )
+    else:
+        confounding_bases = None
+    delta_z = np.zeros((dtheta, len(x_obs)))
+    delta = basis @ delta_z
     has_configured_field_priors = kappa_hyperpriors is not None
     kappa_hyperpriors = build_kappa_hyperpriors(kappa_hyperpriors, dtheta)
     ell_delta = np.array([
@@ -270,13 +452,14 @@ def run_delta_sampler(
             theta_base = np.broadcast_to(
                 theta_base, (len(x_obs), len(theta_base))
             )
-        delta = initialize_hard_constraint_state(
-            delta,
-            lambda fields: theta_base + fields.T,
+        delta_z = initialize_hard_constraint_state(
+            delta_z,
+            lambda fields: theta_base + (basis @ fields).T,
             gp_eta,
             x_obs,
             directional_constraints,
         )
+        delta = basis @ delta_z
     configured_steps = np.array([prior["step_size"] for prior in kappa_hyperpriors])
     if np.ndim(mh_scale_delta) == 0:
         mh_scale_delta = np.full(dtheta, float(mh_scale_delta))
@@ -295,11 +478,45 @@ def run_delta_sampler(
 
     for iteration in range(n_mcmc):
         for k in range(dtheta):
-            delta, accepted = mh_update_delta_k(
-                k, delta, theta, ell_delta[k], var_delta[k],
+            previous_delta_z = delta_z.copy()
+            delta_z, accepted = mh_update_delta_k(
+                k, delta_z, theta, ell_delta[k], var_delta[k],
                 x_obs, y_obs, gp_eta, sigma2, mh_scale_delta[k],
                 constraints=directional_constraints,
+                basis=basis,
             )
+            if weighted_kappa_projection and accepted:
+                covariance = rbf_kernel(
+                    x_obs, x_obs, ell=ell_delta[k], var=var_delta[k]
+                ) + 1e-8 * np.eye(len(x_obs))
+                projected = orthogonalize_kappa_field(
+                    delta_z[k],
+                    confounding_bases[k],
+                    covariance,
+                    pinv_rcond,
+                )
+                projected_state = delta_z.copy()
+                projected_state[k] = projected
+                if (
+                    directional_constraints["enabled"]
+                    and directional_constraints["mode"] == "hard"
+                ):
+                    theta_base = np.asarray(theta, dtype=float)
+                    if theta_base.ndim == 1:
+                        theta_base = np.broadcast_to(
+                            theta_base, (len(x_obs), len(theta_base))
+                        )
+                    score = monotonicity_log_penalty(
+                        gp_eta,
+                        x_obs,
+                        theta_base + (basis @ projected_state).T,
+                        directional_constraints,
+                    )
+                    if not np.isfinite(score):
+                        projected_state = previous_delta_z
+                        accepted = False
+                delta_z = projected_state
+            delta = basis @ delta_z
             accept_delta[k] += accepted
 
         if iteration < burn_in and (iteration + 1) % 50 == 0:
@@ -309,13 +526,14 @@ def run_delta_sampler(
         for k in range(dtheta):
             prior_ell, prior_var = _prior_for_kappa(kappa_hyperpriors, k)
             ell_delta[k], var_delta[k], _ = mh_update_delta_hyperparams(
-                delta[k], ell_delta[k], var_delta[k], x_obs,
+                delta_z[k], ell_delta[k], var_delta[k], x_obs,
                 prior_ell, prior_var, mh_scales[k],
                 allow_singular_covariance=allow_singular_covariance,
             )
         sigma2 = gibbs_sigma2(
-            y_obs, x_obs, theta, delta, gp_eta, 2.0, 0.5
+            y_obs, x_obs, theta, basis @ delta_z, gp_eta, 2.0, 0.5
         )
+        delta = basis @ delta_z
         delta_chain[iteration] = delta
 
     return delta_chain, ell_delta, var_delta
@@ -341,6 +559,10 @@ def kappa_hyperprior_sensitivity(
     observable_labels=None,
     parameter_transforms=None,
     observable_transforms=None,
+    orthogonalize_kappa=False,
+    theta_epsilon=1e-4,
+    weighted_kappa_projection=False,
+    pinv_rcond=1e-10,
 ):
     """Quantify posterior sensitivity to each kappa rho/sigma hyperprior.
 
@@ -374,6 +596,10 @@ def kappa_hyperprior_sensitivity(
                         observable_labels=observable_labels,
                         parameter_transforms=parameter_transforms,
                         observable_transforms=observable_transforms,
+                        orthogonalize_kappa=orthogonalize_kappa,
+                        theta_epsilon=theta_epsilon,
+                        weighted_kappa_projection=weighted_kappa_projection,
+                        pinv_rcond=pinv_rcond,
                     )
                     perturbed = copy.deepcopy(priors)
                     perturbed[kappa_index][hyperparameter]["log_mu"] += np.log(factor)
@@ -387,6 +613,10 @@ def kappa_hyperprior_sensitivity(
                         observable_labels=observable_labels,
                         parameter_transforms=parameter_transforms,
                         observable_transforms=observable_transforms,
+                        orthogonalize_kappa=orthogonalize_kappa,
+                        theta_epsilon=theta_epsilon,
+                        weighted_kappa_projection=weighted_kappa_projection,
+                        pinv_rcond=pinv_rcond,
                     )
                     start = min(max(burn_in, 0), n_mcmc - 1)
                     nominal_mean = nominal_chain[start:].mean(axis=0)
@@ -449,6 +679,10 @@ def holdout_sensitivity_refit(
     observable_labels=None,
     parameter_transforms=None,
     observable_transforms=None,
+    orthogonalize_kappa=False,
+    theta_epsilon=1e-4,
+    weighted_kappa_projection=False,
+    pinv_rcond=1e-10,
 ):
     """Run true refit-based holdout sensitivity analysis.
 
@@ -502,6 +736,10 @@ def holdout_sensitivity_refit(
                 observable_labels=observable_labels,
                 parameter_transforms=parameter_transforms,
                 observable_transforms=observable_transforms,
+                orthogonalize_kappa=orthogonalize_kappa,
+                theta_epsilon=theta_epsilon,
+                weighted_kappa_projection=weighted_kappa_projection,
+                pinv_rcond=pinv_rcond,
             )
             start = min(max(burn_in, 0), n_mcmc - 1)
             posterior = chain[start:]
@@ -686,6 +924,77 @@ def eta_predict(x, theta_star, gp_eta):
     return m[0], s2[0]**2
 
 
+def compute_kappa_basis(x_obs, theta, gp_eta, eps=1e-4):
+    """Return the right-singular-vector basis of emulator theta sensitivities."""
+    x_obs = np.asarray(x_obs, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    if eps <= 0:
+        raise ValueError("theta_epsilon must be positive")
+
+    dtheta = theta.shape[-1]
+    jacobian = np.zeros((len(x_obs), dtheta), dtype=float)
+    for index, x in enumerate(x_obs):
+        theta_at_x = theta if theta.ndim == 1 else theta[index]
+        base, _ = eta_predict(x, theta_at_x, gp_eta)
+        base = float(np.asarray(base).reshape(-1)[0])
+        for parameter in range(dtheta):
+            perturbed = theta_at_x.copy()
+            perturbed[parameter] += eps
+            value, _ = eta_predict(x, perturbed, gp_eta)
+            value = float(np.asarray(value).reshape(-1)[0])
+            jacobian[index, parameter] = (value - base) / eps
+
+    _, _, right_vectors = np.linalg.svd(jacobian, full_matrices=True)
+    return right_vectors.T
+
+
+def compute_kappa_confounding_bases(x_obs, theta, gp_eta, eps=1e-4, rcond=1e-10):
+    """Build fixed per-parameter overlap bases from emulator sensitivities."""
+    x_obs = np.asarray(x_obs, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    if eps <= 0:
+        raise ValueError("theta_epsilon must be positive")
+
+    dtheta = theta.shape[-1]
+    sensitivity = np.zeros((len(x_obs), dtheta), dtype=float)
+    for index, x in enumerate(x_obs):
+        theta_at_x = theta if theta.ndim == 1 else theta[index]
+        base, _ = eta_predict(x, theta_at_x, gp_eta)
+        base = float(np.asarray(base).reshape(-1)[0])
+        for parameter in range(dtheta):
+            perturbed = theta_at_x.copy()
+            perturbed[parameter] += eps
+            value, _ = eta_predict(x, perturbed, gp_eta)
+            sensitivity[index, parameter] = (
+                float(np.asarray(value).reshape(-1)[0]) - base
+            ) / eps
+
+    pinv_sensitivity_transpose = np.linalg.pinv(
+        sensitivity, rcond=rcond
+    ).T
+    bases = []
+    for parameter in range(dtheta):
+        basis = np.diag(sensitivity[:, parameter]) @ pinv_sensitivity_transpose
+        bases.append(np.delete(basis, parameter, axis=1))
+    return sensitivity, bases
+
+
+def orthogonalize_kappa_field(kappa, basis, covariance, rcond=1e-10):
+    kappa = np.asarray(kappa, dtype=float)
+    basis = np.asarray(basis, dtype=float)
+    covariance = np.asarray(covariance, dtype=float)
+    if basis.shape[0] != kappa.size:
+        raise ValueError("confounding basis must have one row per kappa value")
+    if covariance.shape != (kappa.size, kappa.size):
+        raise ValueError("kappa covariance must be square and match kappa")
+    if basis.shape[1] == 0:
+        return kappa.copy()
+    weighted_basis = covariance @ basis
+    return kappa - weighted_basis @ np.linalg.pinv(
+        basis.T @ weighted_basis, rcond=rcond
+    ) @ (basis.T @ kappa)
+
+
 def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):
     """
     y_i ~ N( m_i , sigma2 + s_i^2 )
@@ -723,8 +1032,11 @@ def mh_update_delta_k(
     sigma2,
     mh_scale,
     constraints=None,
+    basis=None,
 ):
     No = len(x_obs)
+    if basis is None:
+        basis = np.eye(delta.shape[0])
 
     # --- GP prior covariance ---
     K = rbf_kernel(x_obs, x_obs, ell=ell_k, var=var_k) + 1e-8*np.eye(No)
@@ -737,8 +1049,9 @@ def mh_update_delta_k(
     delta_prop[k] = proposal
 
     def log_posterior(candidate):
+        physical_candidate = basis @ candidate
         value = float(np.sum(log_likelihood_embedded(
-            y_obs, x_obs, theta, candidate, gp_eta, sigma2
+            y_obs, x_obs, theta, physical_candidate, gp_eta, sigma2
         )))
         value += gp_log_density(candidate[k], K)
         if constraints and constraints.get("enabled"):
@@ -747,7 +1060,7 @@ def mh_update_delta_k(
                 theta_base = np.broadcast_to(
                     theta_base, (len(x_obs), len(theta_base))
                 )
-            theta_star = theta_base + candidate.T
+            theta_star = theta_base + physical_candidate.T
             value += monotonicity_log_penalty(
                 gp_eta, x_obs, theta_star, constraints
             )
@@ -877,17 +1190,48 @@ def export_emulator_csv(gp, filename_prefix, path="results/"):
 
     print("Training data exported to CSV.")
 
+def _custom_domain_matrix(values, domain_labels=None):
+    domain = np.asarray(values, dtype=float)
+    if domain.ndim == 1:
+        domain = domain[:, None]
+    if domain.ndim != 2 or domain.shape[1] == 0:
+        raise ValueError("Application-domain values must be one- or two-dimensional")
+    labels = list(domain_labels or [])
+    if labels and len(labels) != domain.shape[1]:
+        raise ValueError("domain_labels must match the application-domain columns")
+    if not labels:
+        labels = [str(index) for index in range(domain.shape[1])]
+    return domain, labels
+
+
+def _custom_domain_column(domain, labels, specification, key="coordinate"):
+    coordinate = specification.get(key)
+    if coordinate is None:
+        index = 0
+    elif isinstance(coordinate, str):
+        if coordinate not in labels:
+            raise ValueError(
+                f"Unknown application-domain coordinate: {coordinate!r}"
+            )
+        index = labels.index(coordinate)
+    else:
+        index = int(coordinate)
+    if not 0 <= index < domain.shape[1]:
+        raise ValueError(f"{key} must select an available application coordinate")
+    return domain[:, index]
+
+
 def build_known_theta_field(
     known_theta_form,
     form_config,
     x_phys,
     theta_idx
 ):
-    """
-    Returns known theta(x) field in physical units.
-    """
-
-    x = np.asarray(x_phys).ravel()
+    """Return a known theta field in physical units."""
+    domain, domain_labels = _custom_domain_matrix(
+        x_phys, form_config.get("domain_labels")
+    )
+    x = domain[:, 0]
 
     if known_theta_form == "constant":
 
@@ -899,18 +1243,85 @@ def build_known_theta_field(
     elif known_theta_form == "trig_funct":
 
         funcs = form_config.get("functions", [])
+        offsets = form_config.get("offsets", [])
 
         if theta_idx < len(funcs):
 
             f = funcs[theta_idx]
+            offset = (
+                float(offsets[theta_idx])
+                if theta_idx < len(offsets)
+                else 0.0
+            )
 
             if f == "sin":
-                return np.sin(x)
+                return np.sin(x) + offset
 
             elif f == "cos":
-                return np.cos(x)
+                return np.cos(x) + offset
             
     elif known_theta_form == "custom":
+
+        fields = form_config.get("fields")
+        if fields is not None:
+            if theta_idx >= len(fields):
+                raise ValueError(
+                    f"No custom field configured for theta index {theta_idx}"
+                )
+            field = fields[theta_idx]
+            if not isinstance(field, dict):
+                raise ValueError("Each custom field specification must be an object")
+
+            values = np.full_like(x, float(field.get("offset", 0.0)))
+            for term in field.get("terms", []):
+                coefficient = float(term.get("coefficient", 1.0))
+                function = term.get("function")
+                term_x = _custom_domain_column(
+                    domain, domain_labels, term
+                )
+                if function == "sin":
+                    values += coefficient * np.sin(
+                        float(term.get("frequency", 1.0)) * term_x
+                        + float(term.get("phase", 0.0))
+                    )
+                elif function == "cos":
+                    values += coefficient * np.cos(
+                        float(term.get("frequency", 1.0)) * term_x
+                        + float(term.get("phase", 0.0))
+                    )
+                elif function == "jacobian_ratio":
+                    jacobians = form_config.get("jacobians", [])
+                    numerator = int(term.get("numerator", 0))
+                    denominator = int(term.get("denominator", 0))
+                    if not (1 <= numerator <= len(jacobians)):
+                        raise ValueError(
+                            "Jacobian ratio numerator must be a valid 1-based index"
+                        )
+                    if not (1 <= denominator <= len(jacobians)):
+                        raise ValueError(
+                            "Jacobian ratio denominator must be a valid 1-based index"
+                        )
+                    numerator_values = _evaluate_custom_jacobian(
+                        jacobians[numerator - 1], domain, domain_labels
+                    )
+                    denominator_values = _evaluate_custom_jacobian(
+                        jacobians[denominator - 1], domain, domain_labels
+                    )
+                    if np.any(np.isclose(denominator_values, 0.0)):
+                        raise ValueError(
+                            "Custom Jacobian ratio denominator is zero on the evaluation domain"
+                        )
+                    values += coefficient * numerator_values / denominator_values
+                else:
+                    raise ValueError(
+                        f"Unknown custom field term function: {function!r}"
+                    )
+            baseline = form_config.get("baseline", [])
+            if theta_idx >= len(baseline):
+                raise ValueError(
+                    f"No baseline configured for custom theta index {theta_idx}"
+                )
+            return values + float(baseline[theta_idx])
 
         funcs = form_config.get("functions", [])
 
@@ -925,3 +1336,40 @@ def build_known_theta_field(
                 return 0.10 * np.cos(np.pi * x / 10.0) + 1
 
     return np.zeros_like(x)
+
+
+def _evaluate_custom_jacobian(specification, domain, domain_labels=None):
+    if not isinstance(specification, dict):
+        raise ValueError("Each custom Jacobian specification must be an object")
+    domain, domain_labels = _custom_domain_matrix(domain, domain_labels)
+    x = _custom_domain_column(domain, domain_labels, specification)
+    function = specification.get("function")
+    if function == "exp":
+        values = float(specification.get("offset", 0.0)) + float(
+            specification.get("scale", 1.0)
+        ) * np.exp(
+            float(specification.get("rate", 1.0)) * x
+        )
+    elif function in {"sin", "cos"}:
+        angle = (
+            float(specification.get("frequency", 1.0)) * x
+            + float(specification.get("phase", 0.0))
+        )
+        values = (
+            np.sin(angle)
+            if function == "sin"
+            else np.cos(angle)
+        )
+        values = float(specification.get("offset", 0.0)) + float(
+            specification.get("scale", 1.0)
+        ) * values
+    else:
+        raise ValueError(f"Unknown custom Jacobian function: {function!r}")
+    multiplier_coordinate = specification.get("multiplier_coordinate")
+    if multiplier_coordinate is not None:
+        values = values * _custom_domain_column(
+            domain,
+            domain_labels,
+            {"coordinate": multiplier_coordinate},
+        )
+    return values

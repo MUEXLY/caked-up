@@ -25,6 +25,41 @@ def case_metadata(config: dict) -> dict:
     orthogonalization = config.get("calibration_settings", {}).get(
         "orthogonalization_settings", {}
     )
+    delta_eta = orthogonalization.get("delta_eta")
+    kappa = orthogonalization.get("kappa")
+    if isinstance(delta_eta, dict):
+        delta_settings = delta_eta.get("settings", {})
+        orthogonalize_delta_eta = delta_settings.get(
+            "enabled",
+            delta_settings.get("orthogonalize_delta_eta", True),
+        )
+    else:
+        basis_settings = orthogonalization.get(
+            "basis_projection_settings",
+            orthogonalization,
+        )
+        orthogonalize_delta_eta = basis_settings.get(
+            "orthogonalize_delta_eta", True
+        )
+    if isinstance(kappa, dict):
+        kappa_settings = kappa.get("settings", {})
+        orthogonalize_kappa = kappa_settings.get(
+            "enabled",
+            kappa_settings.get("orthogonalize_kappa", True),
+        )
+    else:
+        basis_settings = orthogonalization.get(
+            "basis_projection_settings",
+            orthogonalization,
+        )
+        kappa_method_settings = orthogonalization.get(
+            "kappa_method_settings",
+            {},
+        )
+        orthogonalize_kappa = kappa_method_settings.get(
+            "enabled",
+            basis_settings.get("orthogonalize_kappa", True),
+        )
     return {
         "study": metadata.get("study", ""),
         "case": metadata.get("case", ""),
@@ -33,11 +68,11 @@ def case_metadata(config: dict) -> dict:
         "seed": metadata.get("seed"),
         "orthogonalize_kappa": metadata.get(
             "orthogonalize_kappa",
-            orthogonalization.get("orthogonalize_kappa", True),
+            orthogonalize_kappa,
         ),
         "orthogonalize_delta_eta": metadata.get(
             "orthogonalize_delta_eta",
-            orthogonalization.get("orthogonalize_delta_eta", True),
+            orthogonalize_delta_eta,
         ),
     }
 

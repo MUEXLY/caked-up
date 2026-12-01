@@ -1,0 +1,53 @@
+{
+  "case": "separable_kappa",
+  "seed": 2025,
+  "n_observations": 10,
+  "n_simulations": 100,
+  "domain": {
+    "x": [
+      0.0,
+      6.0
+    ],
+    "z_levels": [
+      0.9,
+      1.1
+    ]
+  },
+  "theta_simulation_bounds": [
+    -4.0,
+    4.0
+  ],
+  "theta_baseline": [
+    -5.329070518200751e-17,
+    0.0
+  ],
+  "noise_fraction_of_clean_observation_sd": 0.03,
+  "noise_sd": 0.015128179434230326,
+  "simulator": "theta1*exp(-0.3*x) + theta2*z*sin(2*pi*x/10) + 0.2*x",
+  "jacobian": [
+    "J1 = exp(-0.3*x)",
+    "J2 = z*sin(2*pi*x/10)"
+  ],
+  "kappa_truth": [
+    {
+      "offset": 0.5,
+      "terms": [
+        {
+          "coefficient": 0.8,
+          "function": "sin",
+          "frequency": 1.0
+        }
+      ]
+    },
+    {
+      "offset": 0.75,
+      "terms": [
+        {
+          "coefficient": -0.6,
+          "function": "cos",
+          "frequency": 0.7
+        }
+      ]
+    }
+  ]
+}

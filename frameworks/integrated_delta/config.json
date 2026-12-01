@@ -2,6 +2,12 @@
     "calibration_settings":{
         "N_mcmc": 20000,
         "burn_in": 1000,
+        "multi_chain_settings": {
+            "enabled": true,
+            "n_chains": 3,
+            "initialize_from_prior": true,
+            "random_seed": 2025
+        },
         "theta_initialization":"fixed",
         "posterior_predictive_samples": 200,
         "allow_singular_covariance": true,
@@ -12,6 +18,16 @@
             "relationships": [],
             "boundary_conditions": [],
             "parameter_sign_constraints": []
+        },
+        "orthogonalization_settings": {
+            "kappa": {
+                "method": "basis_projection",
+                "settings": {
+                    "enabled": true,
+                    "theta_epsilon": 1e-4,
+                    "pinv_rcond": 1e-10
+                }
+            }
         }
     },
     "hyperprior_settings": {
@@ -37,42 +53,46 @@
         }
     },
     "input_settings":{
-        "input_delimiter": "\t",
-        "input_observations_path": "./md-ddd_edgeDipole/observationData/",
-        "input_model_path": "./md-ddd_edgeDipole/modelData/"
+        "input_delimiter": ",",
+        "input_observations_path": "./synthetic_datasets/orthogonality_demo/fullPeriodKappa/theta_contribution_overlap/overlap_1.00/IB/observationData/",
+        "input_model_path": "./synthetic_datasets/orthogonality_demo/fullPeriodKappa/theta_contribution_overlap/overlap_1.00/IB/modelData/"
     },
     "label_settings":{
         "custom_labels": true,
         "theta_labels":{
-                "theta1": "\\ell^{c} [b]",
-                "theta2": "\\mu [Pa]",
+                "theta1": "\\theta_1",
+                "theta2": "\\theta_2",
                 "theta3": "\\nu [-]"
 
         },
         "kappa_labels":{
-                "kappa1": "\\delta_{\\theta1}",
-                "kappa2": "\\delta_{\\theta2}",
-                "kappa3": "\\delta_{\\theta3}"
+                "kappa1": "\\kappa_1",
+                "kappa2": "\\kappa_2",
+                "kappa3": "\\kappa_3"
         },
         "observation_labels":{
-                "obs1": "CRSS [MPa]"
+                "obs1": "y"
         },
-        "observation_set_label": "MD Observation",
-        "simulation_set_label": "DDD Simulation",
+        "observation_set_label": "Synthetic Observation",
+        "simulation_set_label": "Synthetic Simulation",
         "application_domain_labels":{
-                "domain1": "\\mathrm{h}^d"
+                "domain1": "x"
         }
 
     },
     "cross_validation_settings":{
-        "conduct_cross_validation": false,
-        "known_theta_form": "custom",
+        "conduct_cross_validation": true,
+        "known_theta_form": "trig_funct",
         "known_theta_form_params": {
             "constant": {
                 "values": [1.5,1.75]
             },
             "trig_funct": {
-                "functions": ["sin", "cos"]
+                "functions": ["sin", "cos"],
+                "offsets": [
+                    -6.661338147750939e-18,
+                    4.662936703425657e-17
+                ]
             },
             "custom":{
                 "functions": ["cust_1", "cust_2"]
@@ -94,11 +114,17 @@
             "emulator_sensitivity_pca_filename": "emulator_sensitivity_pca.png",
             "emulator_sensitivity_boxplot": true,
             "emulator_sensitivity_boxplot_filename": "emulator_sensitivity_boxplot.png",
+            "emulator_sensitivity_profiles": true,
+            "emulator_sensitivity_profiles_filename": "emulator_sensitivity_profiles.png",
+            "kappa_confounding_trace": true,
+            "kappa_confounding_trace_filename": "kappa_confounding_trace.png",
             "kappa_hyperprior_sensitivity": false,
             "kappa_hyperprior_sensitivity_filename": "kappa_hyperprior_sensitivity.png",
             "holdout_sensitivity": true,
             "holdout_predictions": true,
             "holdout_nrmse_sensitivity": true,
+            "mcmc_diagnostics": true,
+            "mcmc_diagnostics_filename": "mcmc_diagnostics.png",
             "acceptance_trajectory": true,
             "step_size_plot": true
         },
