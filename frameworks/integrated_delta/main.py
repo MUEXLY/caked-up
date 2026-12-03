@@ -13,6 +13,7 @@ try:  # package import from the combined application
     from .functs import *
     from .functs import _prior_for_kappa
     from .multichain import (
+        compute_kappa_confounding_trace,
         run_multichain_if_enabled,
         sample_gaussian_prior_field,
         write_kappa_field_summary,
@@ -20,17 +21,26 @@ try:  # package import from the combined application
         write_kappa_trace_summary,
         write_posterior_predictive_summary,
     )
+    from .sensitivity_split import (
+        build_sensitivity_split_model,
+        run_sensitivity_split_sampler,
+    )
 except ImportError:  # direct execution by the GUI or HPC scripts
     from plottingFuncts import *
     from functs import *
     from functs import _prior_for_kappa
     from multichain import (
+        compute_kappa_confounding_trace,
         run_multichain_if_enabled,
         sample_gaussian_prior_field,
         write_kappa_field_summary,
         write_kappa_confounding_trace,
         write_kappa_trace_summary,
         write_posterior_predictive_summary,
+    )
+    from sensitivity_split import (
+        build_sensitivity_split_model,
+        run_sensitivity_split_sampler,
     )
 
 
@@ -69,6 +79,10 @@ def main(config_path="config.json"):
     weighted_kappa_projection_enabled = (
         kappa_orthogonalization["method"] == "weighted_sensitivity_projection"
         and kappa_orthogonalization["enabled"]
+    )
+    sensitivity_split_enabled = (
+        weighted_kappa_projection_enabled
+        and kappa_orthogonalization["lambda"] is not None
     )
     theta_epsilon = kappa_orthogonalization["theta_epsilon"]
     input_settings = config['input_settings']
@@ -336,6 +350,11 @@ def main(config_path="config.json"):
 
     dtheta = theta_sim.shape[1]
     No = len(x_obs)
+    if sensitivity_split_enabled and dtheta != 2:
+        raise ValueError(
+            "The lambda-based weighted sensitivity split currently supports "
+            "exactly two calibration parameters"
+        )
     hyperprior_settings = config.get("hyperprior_settings", {})
     kappa_hyperpriors = build_kappa_hyperpriors(
         hyperprior_settings.get(
@@ -450,6 +469,57 @@ def main(config_path="config.json"):
     else:
         print("Only fixed theta initialization is currently implemented.")
 
+    if figure_options.get("emulator_prior_predictive", True):
+        x_columns = [
+            column for column in model_data.columns
+            if column.startswith("x_")
+        ]
+        y_columns = [
+            column for column in model_data.columns
+            if column.startswith("y_")
+        ]
+        observation_y_columns = [
+            column for column in obs_data.columns
+            if column.startswith("xi_")
+        ]
+        theta_columns = [
+            column for column in model_data.columns
+            if column.startswith("theta_")
+        ]
+        theta_min_reference = model_data[theta_columns].min().to_numpy(dtype=float)
+        theta_max_reference = model_data[theta_columns].max().to_numpy(dtype=float)
+        theta_range_reference = theta_max_reference - theta_min_reference
+        response_means = model_data[y_columns].mean().to_numpy(dtype=float)
+        response_scales = model_data[y_columns].std().to_numpy(dtype=float)
+        plot_emulator_prior_predictive(
+            gp_eta=gp_eta,
+            x_sim=model_data[x_columns].to_numpy(dtype=float),
+            y_sim=model_data[y_columns].to_numpy(dtype=float),
+            x_obs=obs_data[x_columns].to_numpy(dtype=float),
+            y_obs=obs_data[observation_y_columns].to_numpy(dtype=float),
+            theta_reference_normalized=np.asarray(theta_fixed, dtype=float),
+            theta_reference_physical=(
+                np.asarray(theta_fixed, dtype=float) * theta_range_reference
+                + theta_min_reference
+            ),
+            domain_bounds=np.column_stack((
+                model_data[x_columns].min().to_numpy(dtype=float),
+                model_data[x_columns].max().to_numpy(dtype=float),
+            )),
+            response_means=response_means,
+            response_scales=response_scales,
+            domain_labels=app_labels,
+            response_labels=observation_labels,
+            theta_labels=theta_labels,
+            figures_directory=figures_directory,
+            observation_set_label=observation_set_label,
+            simulation_set_label=simulation_set_label,
+            filename=figure_options.get(
+                "emulator_prior_predictive_filename",
+                "emulator_prior_predictive.png",
+            ),
+        )
+
     # ============================================================
     # 4. Initialize discrepancy δₖ(x) latent vectors
     # ============================================================
@@ -473,8 +543,26 @@ def main(config_path="config.json"):
         print("Using weighted sensitivity projection for kappa fields.")
     else:
         kappa_confounding_bases = None
+    sensitivity_split_model = None
+    if sensitivity_split_enabled:
+        sensitivity_split_model = build_sensitivity_split_model(
+            x_obs=x_obs,
+            sensitivities=kappa_sensitivities,
+            kappa_hyperpriors=kappa_hyperpriors,
+            lambda_value=kappa_orthogonalization["lambda"],
+            rcond=kappa_orthogonalization["pinv_rcond"],
+            confounding_bases=computed_confounding_bases,
+        )
+        print(
+            "Using sensitivity-split kappa prior with fixed "
+            f"lambda={sensitivity_split_model['lambda']:g}."
+        )
     delta_z = np.zeros((dtheta, No))
-    if chain_index is not None and initialize_from_prior:
+    if (
+        chain_index is not None
+        and initialize_from_prior
+        and not sensitivity_split_enabled
+    ):
         for parameter_index, prior in enumerate(kappa_hyperpriors):
             ell = hyperprior_mean(prior["rho"])
             variance = hyperprior_square_mean(prior["sigma"])
@@ -482,35 +570,7 @@ def main(config_path="config.json"):
                 x_obs, x_obs, ell=ell, var=variance
             ) + 1e-8 * np.eye(No)
             delta_z[parameter_index] = sample_gaussian_prior_field(covariance)
-        if weighted_kappa_projection_enabled:
-            for parameter_index, prior in enumerate(kappa_hyperpriors):
-                covariance = rbf_kernel(
-                    x_obs,
-                    x_obs,
-                    ell=hyperprior_mean(prior["rho"]),
-                    var=hyperprior_square_mean(prior["sigma"]),
-                ) + 1e-8 * np.eye(No)
-                delta_z[parameter_index] = orthogonalize_kappa_field(
-                    delta_z[parameter_index],
-                    kappa_confounding_bases[parameter_index],
-                    covariance,
-                    kappa_orthogonalization["pinv_rcond"],
-                )
     delta = W @ delta_z
-    if directional_constraints["enabled"] and directional_constraints["mode"] == "hard":
-        print("Searching for a feasible starting state for hard constraints...")
-        delta_z = initialize_hard_constraint_state(
-            delta_z,
-            lambda fields: np.tile(theta_fixed, (No, 1)) + (W @ fields).T,
-            gp_eta,
-            x_obs,
-            directional_constraints,
-        )
-        delta = W @ delta_z
-        print(
-            "Initialized discrepancy fields at a feasible hard-constraint "
-            f"state; correction norm={np.linalg.norm(delta):.4g}."
-        )
 
     # Initial hyperparameters for each δₖ
     ell_delta = np.array([
@@ -520,10 +580,50 @@ def main(config_path="config.json"):
         hyperprior_square_mean(prior["sigma"]) for prior in kappa_hyperpriors
     ])
 
+    def project_latent_fields(fields, parameter_override=None):
+        if not weighted_kappa_projection_enabled:
+            return fields
+        projected = []
+        for parameter in range(dtheta):
+            ell = ell_delta[parameter]
+            variance = var_delta[parameter]
+            if parameter_override and parameter_override[0] == parameter:
+                ell, variance = parameter_override[1:]
+            covariance = rbf_kernel(
+                x_obs, x_obs, ell=ell, var=variance
+            ) + 1e-8 * np.eye(No)
+            projected.append(orthogonalize_kappa_field(
+                fields[parameter],
+                kappa_confounding_bases[parameter],
+                covariance,
+                kappa_orthogonalization["pinv_rcond"],
+            ))
+        return np.asarray(projected)
+
+    if directional_constraints["enabled"] and directional_constraints["mode"] == "hard":
+        print("Searching for a feasible starting state for hard constraints...")
+        delta_z = initialize_hard_constraint_state(
+            delta_z,
+            lambda fields: np.tile(theta_fixed, (No, 1))
+            + (W @ project_latent_fields(fields)).T,
+            gp_eta,
+            x_obs,
+            directional_constraints,
+        )
+        delta = W @ project_latent_fields(delta_z)
+        print(
+            "Initialized discrepancy fields at a feasible hard-constraint "
+            f"state; correction norm={np.linalg.norm(delta):.4g}."
+        )
+
     # Initial noise variance
     sigma2 = 0.02**2
 
-    Nmcmc=calibration_settings["N_mcmc"]
+    Nmcmc = int(calibration_settings["N_mcmc"])
+    burnin = int(calibration_settings["burn_in"])
+    if Nmcmc < 1 or not 0 <= burnin < Nmcmc:
+        raise ValueError("burn_in must leave at least one posterior iteration")
+    posterior_start = burnin
     mh_scale_delta=np.array([
         prior["step_size"] for prior in kappa_hyperpriors
     ])
@@ -572,7 +672,6 @@ def main(config_path="config.json"):
     accept_trace = [[] for _ in range(dtheta)]
 
     # --- MH scaling adaptation settings ---
-    burnin = calibration_settings["burn_in"]
     adapt_interval = 50
     target_accept = 0.35
     mh_scale_delta = np.array([
@@ -583,6 +682,9 @@ def main(config_path="config.json"):
     mh_scale_trace[0] = mh_scale_delta
     kappa_projection_overlap_before = []
     kappa_projection_overlap_after = []
+    split_hyperparameter_labels = None
+    split_acceptance_labels = None
+    split_step_size_labels = None
 
 
 
@@ -590,13 +692,15 @@ def main(config_path="config.json"):
     # 6. Run Embedded Discrepancy Sampler
     # ============================================================
 
-    print("\nRunning embedded δ-MH sampler...\n")
+    if sensitivity_split_enabled:
+        print("\nRunning sensitivity-split kappa sampler...\n")
+    else:
+        print("\nRunning embedded δ-MH sampler...\n")
 
-    for it in range(Nmcmc):
+    for it in range(Nmcmc if not sensitivity_split_enabled else 0):
 
         # ---- update δₖ fields ----
         for k in range(dtheta):
-            previous_delta_z = delta_z.copy()
             delta_z, acc = mh_update_delta_k(
                 k,
                 delta_z,
@@ -610,42 +714,19 @@ def main(config_path="config.json"):
                 mh_scale_delta[k],
                 constraints=directional_constraints,
                 basis=W,
+                state_projection=project_latent_fields,
             )
-            if weighted_kappa_projection_enabled and acc:
-                covariance = rbf_kernel(
-                    x_obs,
-                    x_obs,
-                    ell=ell_delta[k],
-                    var=var_delta[k],
-                ) + 1e-8 * np.eye(No)
-                confounding_basis = kappa_confounding_bases[k]
-                kappa_projection_overlap_before.append(float(np.linalg.norm(
-                    confounding_basis.T @ delta_z[k]
-                )))
-                delta_z[k] = orthogonalize_kappa_field(
-                    delta_z[k],
-                    confounding_basis,
-                    covariance,
-                    kappa_orthogonalization["pinv_rcond"],
-                )
-                kappa_projection_overlap_after.append(float(np.linalg.norm(
-                    confounding_basis.T @ delta_z[k]
-                )))
-                if (
-                    directional_constraints["enabled"]
-                    and directional_constraints["mode"] == "hard"
-                ):
-                    theta_base = np.tile(theta_fixed, (No, 1))
-                    score = monotonicity_log_penalty(
-                        gp_eta,
-                        x_obs,
-                        theta_base + (W @ delta_z).T,
-                        directional_constraints,
-                    )
-                    if not np.isfinite(score):
-                        delta_z = previous_delta_z
-                        acc = False
-            delta = W @ delta_z
+            if weighted_kappa_projection_enabled:
+                projected_fields = project_latent_fields(delta_z)
+                for parameter in range(dtheta):
+                    confounding_basis = kappa_confounding_bases[parameter]
+                    kappa_projection_overlap_before.append(float(np.linalg.norm(
+                        confounding_basis.T @ delta_z[parameter]
+                    )))
+                    kappa_projection_overlap_after.append(float(np.linalg.norm(
+                        confounding_basis.T @ projected_fields[parameter]
+                    )))
+            delta = W @ project_latent_fields(delta_z)
             accept_delta[k] += acc
             accept_trace[k].append(acc)
             
@@ -666,6 +747,31 @@ def main(config_path="config.json"):
         # ---- update δ hyperparameters ----
         for k in range(dtheta):
             prior_ell, prior_var = _prior_for_kappa(kappa_hyperpriors, k)
+
+            def projected_log_likelihood(ell, variance, parameter=k):
+                projected_fields = project_latent_fields(
+                    delta_z,
+                    (parameter, ell, variance),
+                )
+                physical_fields = W @ projected_fields
+                score = float(log_likelihood_embedded(
+                    y_obs,
+                    x_obs,
+                    theta_fixed,
+                    physical_fields,
+                    gp_eta,
+                    sigma2,
+                ))
+                if directional_constraints.get("enabled"):
+                    theta_base = np.tile(theta_fixed, (No, 1))
+                    score += monotonicity_log_penalty(
+                        gp_eta,
+                        x_obs,
+                        theta_base + physical_fields.T,
+                        directional_constraints,
+                    )
+                return score
+
             ell_delta[k], var_delta[k], _ = mh_update_delta_hyperparams(
                 delta_z[k],
                 ell_delta[k],
@@ -674,7 +780,12 @@ def main(config_path="config.json"):
                 prior_ell,
                 prior_var,
                 mh_scales[k],
-                allow_singular_covariance=allow_singular_covariance
+                allow_singular_covariance=allow_singular_covariance,
+                target_adjustment=(
+                    projected_log_likelihood
+                    if weighted_kappa_projection_enabled
+                    else None
+                ),
             )
             hyperparameter_trace[it + 1, k] = (
                 ell_delta[k],
@@ -682,18 +793,19 @@ def main(config_path="config.json"):
             )
 
         # ---- Gibbs update σ² ----
+        delta = W @ project_latent_fields(delta_z)
         sigma2 = gibbs_sigma2(
             y_obs,
             x_obs,
             theta_fixed,
-            W @ delta_z,
+            delta,
             gp_eta,
             a_sigma,
-            b_sigma
+            b_sigma,
+            sigma2,
         )
 
         # ---- store ----
-        delta = W @ delta_z
         delta_chain[it] = delta
         sigma2_chain[it] = sigma2
 
@@ -752,7 +864,7 @@ def main(config_path="config.json"):
             os.replace(live_temp_path, live_monitor_path)
 
         # ---- diagnostics ----
-        if (it+1) % 50 == 0:
+        if (it + 1) % kappa_orthogonalization["progress_interval"] == 0:
             print(f"Iter {it+1}/{Nmcmc}")
             print(" sigma2 =", sigma2)
             print(" delta acceptance rates:",
@@ -762,6 +874,42 @@ def main(config_path="config.json"):
 
             print("--------------------------------------------------")
 
+
+    if sensitivity_split_enabled:
+        split_results = run_sensitivity_split_sampler(
+            x_obs=x_obs,
+            y_obs=y_obs,
+            theta=theta_fixed,
+            gp_eta=gp_eta,
+            model=sensitivity_split_model,
+            n_mcmc=Nmcmc,
+            burn_in=burnin,
+            proposal_step_size=float(
+                kappa_orthogonalization.get(
+                    "proposal_step_size",
+                    kappa_orthogonalization["proposal_step_size"],
+                )
+            ),
+            adapt_interval=adapt_interval,
+            target_acceptance=target_accept,
+            physical_constraints=directional_constraints,
+            progress_interval=kappa_orthogonalization["progress_interval"],
+        )
+        delta_chain = split_results["kappa_chain"]
+        sigma2_chain = split_results["sigma2_chain"]
+        accept_trace = split_results["accept_trace"]
+        mh_scale_trace = split_results["step_size_trace"]
+        hyperparameter_trace = split_results["hyperparameter_trace"]
+        hyperparameter_priors = split_results["hyperparameter_priors"]
+        split_hyperparameter_labels = split_results["hyperparameter_labels"]
+        split_acceptance_labels = split_results["acceptance_labels"]
+        split_step_size_labels = split_results["step_size_labels"]
+        n_hat_chain = split_results["n_hat_chain"]
+        c_chain = split_results["c_chain"]
+        print(
+            "Sensitivity-split acceptance rates:",
+            split_results["accepted_counts"] / Nmcmc,
+        )
 
     print("\nSampler complete.")
 
@@ -805,32 +953,26 @@ def main(config_path="config.json"):
 
     print("\nBuilding posterior predictive mean + uncertainty...\n")
 
-    y_post_mean = np.zeros(No)
-    y_post_var  = np.zeros(No)
-
     Nsamp = calibration_settings['posterior_predictive_samples']
-    idx = np.random.choice(Nmcmc, Nsamp, replace=False)
-
-    y_preds = np.zeros((Nsamp, No))
-
-    for s_i, s in enumerate(idx):
-
-        for i in range(No):
-
-            delta_s = delta_chain[s, :, i]
-            theta_star = theta_fixed + delta_s
-
-            m_i, s2_i = eta_predict(x_obs[i], theta_star, gp_eta)
-
-            # Draw one posterior predictive sample from emulator
-            y_preds[s_i, i] = np.random.normal(m_i, np.sqrt(s2_i))
-            
-
-    # Posterior mean and variance
-    y_post_mean = y_preds.mean(axis=0)
-    y_post_std  = y_preds.std(axis=0)
+    y_post_mean, y_post_std, _ = posterior_predictive_moments(
+        x_obs,
+        theta_fixed,
+        delta_chain,
+        sigma2_chain,
+        gp_eta,
+        burnin,
+        Nsamp,
+    )
     # print prediction mean and 95% credible interval
-    print(f"x_obs[{i}] = {x_obs[i,0]:.3f}, y_obs = {y_obs[i]:.3f}, post pred mean = {y_post_mean[i]:.3f}, 95% CI = [{y_post_mean[i] - 2*np.sqrt(y_post_var[i]):.3f}, {y_post_mean[i] + 2*np.sqrt(y_post_var[i]):.3f}]")
+    report_index = No - 1
+    print(
+        f"x_obs[{report_index}] = {x_obs[report_index, 0]:.3f}, "
+        f"y_obs = {y_obs[report_index]:.3f}, "
+        f"post pred mean = {y_post_mean[report_index]:.3f}, "
+        f"95% predictive interval = "
+        f"[{y_post_mean[report_index] - 2 * y_post_std[report_index]:.3f}, "
+        f"{y_post_mean[report_index] + 2 * y_post_std[report_index]:.3f}]"
+    )
 
     # ============================================================
     # 8. Convert back to physical units for plotting
@@ -868,6 +1010,71 @@ def main(config_path="config.json"):
 
     delta_chain_phys = delta_chain * theta_range[:, None]
 
+    if sensitivity_split_enabled:
+        posterior_n_hat = n_hat_chain[posterior_start:]
+        posterior_c = c_chain[posterior_start:]
+        split_rows = {
+            label: x_obs_phys[:, index]
+            for index, label in enumerate(app_labels)
+        }
+        split_rows.update({
+            "n_hat_mean": posterior_n_hat.mean(axis=0),
+            "n_hat_std": posterior_n_hat.std(axis=0),
+        })
+        for parameter_index in range(2):
+            split_rows[f"c{parameter_index + 1}_mean"] = (
+                posterior_c[:, parameter_index].mean()
+                * theta_range[parameter_index]
+            )
+            split_rows[f"c{parameter_index + 1}_std"] = (
+                posterior_c[:, parameter_index].std()
+                * theta_range[parameter_index]
+            )
+        os.makedirs(results_directory, exist_ok=True)
+        split_csv_path = os.path.join(
+            results_directory, "sensitivity_split_posterior_summary.csv"
+        )
+        pd.DataFrame(split_rows).to_csv(split_csv_path, index=False)
+        _, confounding_trace = compute_kappa_confounding_trace(
+            kappa_sensitivities,
+            delta_chain,
+            rcond=kappa_orthogonalization["pinv_rcond"],
+        )
+        off_diagonal_mask = ~np.eye(dtheta, dtype=bool)
+        max_abs_confounding = float(
+            np.max(
+                np.abs(
+                    confounding_trace[posterior_start:, off_diagonal_mask]
+                )
+            )
+        )
+        split_summary = {
+            "method": "weighted_sensitivity_projection",
+            "fixed_lambda": sensitivity_split_model["lambda"],
+            "lambda_hat": (
+                sensitivity_split_model["s"]
+                ** 2 / sensitivity_split_model["tau"] ** 2
+            ),
+            "shared_rho": sensitivity_split_model["ell"],
+            "seen_field_gp_sd_s": sensitivity_split_model["s"],
+            "unseen_field_gp_sd_tau": sensitivity_split_model["tau"],
+            "constant_shift_prior_sd_s_c": sensitivity_split_model["s"],
+            "parameter_scale": "prior_range",
+            "parameter_scale_internal": [1.0, 1.0],
+            "maximum_absolute_off_diagonal_B": max_abs_confounding,
+            "posterior_samples": int(len(posterior_n_hat)),
+            "kappa_reported": "projected kappa_perp",
+        }
+        split_json_path = os.path.join(
+            results_directory, "sensitivity_split_summary.json"
+        )
+        with open(split_json_path, "w", encoding="utf-8") as stream:
+            json.dump(split_summary, stream, indent=2)
+        print(
+            "Saved sensitivity-split summaries to "
+            f"{split_csv_path} and {split_json_path}"
+        )
+
     if chain_index is not None:
         write_posterior_predictive_summary(
             results_directory,
@@ -885,7 +1092,6 @@ def main(config_path="config.json"):
             theta_epsilon,
             kappa_orthogonalization["pinv_rcond"],
         )
-        posterior_start = min(max(burnin, 0), Nmcmc - 1)
         posterior_delta = delta_chain[posterior_start:]
         overlap_summary = []
         for index, basis in enumerate(diagnostic_bases):
@@ -949,8 +1155,9 @@ def main(config_path="config.json"):
             for k in range(dtheta)
         ])
 
-    delta_mean_phys = delta_chain_phys.mean(axis=0)
-    delta_std_phys = delta_chain_phys.std(axis=0)
+    posterior_delta_chain_phys = delta_chain_phys[posterior_start:]
+    delta_mean_phys = posterior_delta_chain_phys.mean(axis=0)
+    delta_std_phys = posterior_delta_chain_phys.std(axis=0)
 
     if output_settings.get("orthogonality_comparison_diagnostic", False):
         os.makedirs(results_directory, exist_ok=True)
@@ -998,7 +1205,7 @@ def main(config_path="config.json"):
                     if true_kappa_fields is not None
                     else None
                 ),
-                calibration_settings["burn_in"],
+                burnin,
             )
 
     # Posterior theta prediction in physical units
@@ -1124,7 +1331,6 @@ def main(config_path="config.json"):
         print(f"Saved external validation predictions to {external_results_path}")
 
     if figure_options.get('prior_posterior_density', False):
-        posterior_start = min(max(burnin, 0), Nmcmc - 1)
         posterior_theta_samples = (
             theta_fixed_phys[None, :, None]
             + delta_chain_phys[posterior_start:]
@@ -1174,7 +1380,10 @@ def main(config_path="config.json"):
             observable_transforms=physical_observable_transforms,
             orthogonalize_kappa=orthogonalize_kappa_enabled,
             theta_epsilon=theta_epsilon,
-            weighted_kappa_projection=weighted_kappa_projection_enabled,
+            weighted_kappa_projection=(
+                weighted_kappa_projection_enabled
+                and not sensitivity_split_enabled
+            ),
             pinv_rcond=kappa_orthogonalization["pinv_rcond"],
         )
         full_scale = np.ptp(y_obs_phys)
@@ -1262,7 +1471,10 @@ def main(config_path="config.json"):
             observable_transforms=physical_observable_transforms,
             orthogonalize_kappa=orthogonalize_kappa_enabled,
             theta_epsilon=theta_epsilon,
-            weighted_kappa_projection=weighted_kappa_projection_enabled,
+            weighted_kappa_projection=(
+                weighted_kappa_projection_enabled
+                and not sensitivity_split_enabled
+            ),
             pinv_rcond=kappa_orthogonalization["pinv_rcond"],
         )
         plot_kappa_hyperprior_sensitivity(
@@ -1450,8 +1662,9 @@ def main(config_path="config.json"):
     x_sorted = x_obs[x_sorted_idx, 0]
 
     # Delta posterior mean/std at each x
-    delta_mean = delta_chain.mean(axis=0)   # shape (dtheta, No)
-    delta_std  = delta_chain.std(axis=0)
+    posterior_delta_chain = delta_chain[posterior_start:]
+    delta_mean = posterior_delta_chain.mean(axis=0)   # shape (dtheta, No)
+    delta_std  = posterior_delta_chain.std(axis=0)
 
 
     # ============================================================
@@ -1541,8 +1754,10 @@ def main(config_path="config.json"):
 
             # Overlay a few sample trajectories
             for j in range(5):
-                s = np.random.choice(Nmcmc)
-                sample_k = delta_chain[s, k, x_sorted_idx]
+                sample_index = np.random.choice(len(posterior_delta_chain))
+                sample_k = posterior_delta_chain[
+                    sample_index, k, x_sorted_idx
+                ]
                 ax.plot(x_sorted, sample_k, alpha=0.3)
 
             ax.axhline(0, color="black", linestyle="--", linewidth=1)
@@ -1694,6 +1909,10 @@ def main(config_path="config.json"):
             ),
             acceptance_window=adapt_interval,
             target_acceptance=target_accept,
+            hyperparameter_labels=split_hyperparameter_labels,
+            acceptance_labels=split_acceptance_labels,
+            step_size_labels=split_step_size_labels,
+            hyperparameters_fixed=sensitivity_split_enabled,
         )
 
     if figure_options['acceptance_trajectory']:
@@ -1705,8 +1924,6 @@ def main(config_path="config.json"):
         print('Plotting step size trajectory...')
         plot_delta_jump_sizes(delta_chain, figures_directory=figures_directory)
 
-
-    
 
     if results_options['save_model_csv']:
         print('Saving model data to CSV...')

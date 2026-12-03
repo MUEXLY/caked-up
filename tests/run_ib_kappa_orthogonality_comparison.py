@@ -44,11 +44,73 @@ SENSITIVITY_FIGURE_TOGGLES = (
 )
 
 
-def build_run_configs(baseline, output_dir):
+def _apply_run_settings(config, run_settings):
+    if not run_settings:
+        return
+    calibration = config.setdefault("calibration_settings", {})
+    n_mcmc = run_settings.get("n_mcmc")
+    burn_in = run_settings.get("burn_in")
+    if n_mcmc is not None:
+        if n_mcmc < 1:
+            raise ValueError("n_mcmc must be positive")
+        calibration["N_mcmc"] = int(n_mcmc)
+    if burn_in is not None:
+        if burn_in < 0:
+            raise ValueError("burn_in must be non-negative")
+        calibration["burn_in"] = int(burn_in)
+    if calibration.get("burn_in", 0) > calibration.get("N_mcmc", 0):
+        raise ValueError("burn_in cannot exceed N_mcmc")
+
+    prior_overrides = {
+        "rho": (
+            run_settings.get("rho_log_mu"),
+            run_settings.get("rho_log_sigma"),
+        ),
+        "sigma": (
+            run_settings.get("sigma_log_mu"),
+            run_settings.get("sigma_log_sigma"),
+        ),
+    }
+    if any(value is not None for pair in prior_overrides.values() for value in pair):
+        fields = list(
+            config.get("hyperprior_settings", {})
+            .get("kappa_fields", {})
+            .values()
+        )
+        if len(fields) < 2:
+            raise ValueError("The baseline config must define two kappa priors")
+        for index, field in enumerate(fields[:2]):
+            for name, (log_mu_values, log_sigma_values) in prior_overrides.items():
+                if log_mu_values is None and log_sigma_values is None:
+                    continue
+                prior = field.setdefault(name, {})
+                if log_mu_values is not None:
+                    log_mu = float(log_mu_values[index])
+                    if not np.isfinite(log_mu):
+                        raise ValueError(f"{name} log_mu must be finite")
+                    prior["log_mu"] = log_mu
+                if log_sigma_values is not None:
+                    log_sigma = float(log_sigma_values[index])
+                    if not np.isfinite(log_sigma) or log_sigma <= 0:
+                        raise ValueError(f"{name} log_sigma must be positive")
+                    prior["log_sigma"] = log_sigma
+
+    progress_interval = run_settings.get("progress_interval")
+    if progress_interval is not None:
+        if progress_interval < 1:
+            raise ValueError("progress_interval must be positive")
+        settings = calibration.setdefault(
+            "orthogonalization_settings", {}
+        ).setdefault("kappa", {}).setdefault("settings", {})
+        settings["progress_interval"] = int(progress_interval)
+
+
+def build_run_configs(baseline, output_dir, run_settings=None):
     """Create isolated configs while preserving the baseline calibration setup."""
     configs = {}
     for case, label in CASES:
         config = copy.deepcopy(baseline)
+        _apply_run_settings(config, run_settings)
         output = config["output_settings"]
         figures = output.setdefault("figure_options", {})
         for toggle in SENSITIVITY_FIGURE_TOGGLES:
@@ -80,10 +142,10 @@ def build_run_configs(baseline, output_dir):
     return configs
 
 
-def write_run_configs(config_path, output_dir):
+def write_run_configs(config_path, output_dir, run_settings=None):
     with config_path.open(encoding="utf-8") as stream:
         baseline = json.load(stream)
-    configs = build_run_configs(baseline, output_dir)
+    configs = build_run_configs(baseline, output_dir, run_settings)
     config_dir = output_dir / "configs"
     config_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
@@ -623,9 +685,51 @@ def main():
         action="store_true",
         help="Write the three run configs without starting calibrations.",
     )
+    parser.add_argument(
+        "--n-mcmc", type=int, help="Override calibration N_mcmc."
+    )
+    parser.add_argument(
+        "--burn-in", type=int, help="Override calibration burn_in."
+    )
+    parser.add_argument(
+        "--rho-log-mu", type=float, nargs=2, metavar=("KAPPA1", "KAPPA2"),
+        help="Override log_mu for the two kappa rho lognormal priors.",
+    )
+    parser.add_argument(
+        "--rho-log-sigma", type=float, nargs=2, metavar=("KAPPA1", "KAPPA2"),
+        help="Override log_sigma for the two kappa rho lognormal priors.",
+    )
+    parser.add_argument(
+        "--sigma-log-mu", type=float, nargs=2, metavar=("KAPPA1", "KAPPA2"),
+        help="Override log_mu for the two kappa sigma lognormal priors.",
+    )
+    parser.add_argument(
+        "--sigma-log-sigma", type=float, nargs=2, metavar=("KAPPA1", "KAPPA2"),
+        help="Override log_sigma for the two kappa sigma lognormal priors.",
+    )
+    parser.add_argument(
+        "--progress-interval", type=int,
+        help="Print split-sampler diagnostics every N iterations (default: 50).",
+    )
     args = parser.parse_args()
     output_dir = args.output_dir.resolve()
-    config_paths = write_run_configs(args.baseline_config.resolve(), output_dir)
+    run_settings = {
+        key: getattr(args, key)
+        for key in (
+            "n_mcmc",
+            "burn_in",
+            "rho_log_mu",
+            "rho_log_sigma",
+            "sigma_log_mu",
+            "sigma_log_sigma",
+            "progress_interval",
+        )
+    }
+    config_paths = write_run_configs(
+        args.baseline_config.resolve(),
+        output_dir,
+        run_settings,
+    )
 
     for case, path in config_paths.items():
         print(f"Prepared {case}: {path}")

@@ -71,6 +71,34 @@ class IbOrthogonalityComparisonRunnerTests(unittest.TestCase):
         )
         self.assertTrue(weighted["settings"]["enabled"])
 
+        overridden = build_run_configs(
+            baseline,
+            Path("/tmp/orthogonality-runs-overridden"),
+            {
+                "n_mcmc": 200,
+                "burn_in": 40,
+                "rho_log_mu": [-1.2, -1.4],
+                "rho_log_sigma": [0.3, 0.4],
+                "sigma_log_mu": [-0.7, -0.8],
+                "sigma_log_sigma": [0.5, 0.6],
+                "progress_interval": 20,
+            },
+        )
+        for config in overridden.values():
+            calibration = config["calibration_settings"]
+            self.assertEqual(calibration["N_mcmc"], 200)
+            self.assertEqual(calibration["burn_in"], 40)
+            fields = config["hyperprior_settings"]["kappa_fields"]
+            self.assertEqual(fields["kappa1"]["rho"]["log_mu"], -1.2)
+            self.assertEqual(fields["kappa2"]["rho"]["log_sigma"], 0.4)
+            self.assertEqual(fields["kappa1"]["sigma"]["log_mu"], -0.7)
+            self.assertEqual(fields["kappa2"]["sigma"]["log_sigma"], 0.6)
+            self.assertEqual(
+                calibration["orthogonalization_settings"]["kappa"]
+                ["settings"]["progress_interval"],
+                20,
+            )
+
     def test_plot_comparison_from_run_summaries(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir)

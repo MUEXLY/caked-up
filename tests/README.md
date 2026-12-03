@@ -26,6 +26,39 @@ y-axis scale; `theta_star_field_chain_summary.csv` contains the plotted values.
 
 Use `--prepare-only` to generate configs without running MCMC. Override the
 baseline or output location with `--baseline-config` or `--output-dir`.
+Both experiment runners also accept `--n-mcmc` and `--burn-in`; prior options
+override the first two `hyperprior_settings.kappa_fields` entries in order:
+`--rho-log-mu`, `--rho-log-sigma`, `--sigma-log-mu`, and
+`--sigma-log-sigma`, each taking two values (kappa 1, then kappa 2). For
+example:
+
+```bash
+python tests/run_ib_kappa_orthogonality_comparison.py \
+  --n-mcmc 12000 --burn-in 2000 \
+  --rho-log-mu -1.0 -0.5 --rho-log-sigma 0.8 1.0 \
+  --sigma-log-mu -0.7 -0.4 --sigma-log-sigma 0.6 0.9
+```
+
+Both runners also accept `--progress-interval` to control how often
+calibration diagnostics are printed.
+
+Compare fixed sensitivity-split strengths with:
+
+```bash
+python tests/run_ib_sensitivity_split.py \
+  --lambdas none 1 10 100 --n-mcmc 12000 --burn-in 2000
+```
+
+`none` runs weighted sensitivity orthogonalization without the sensitivity-split
+prior and appears alongside numeric lambda runs in the posterior response
+comparison. The unseen-component plot is limited to numeric lambda runs.
+The runner also writes `lambda_uncertainty_comparison.png` by default. Its four
+panels compare predictive fit and intervals, predictive standard deviation
+relative to `none`, marginal kappa standard deviations relative to `none`, and
+the posterior standard deviation of the projected unseen component. The
+`none` and numeric-lambda cases use different samplers and priors, so the
+relative plots are descriptive method comparisons rather than a monotone
+lambda-path guarantee.
 
 ## Persistent-Sensitivity IB Benchmark
 

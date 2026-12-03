@@ -18,6 +18,8 @@ from shrinkage import (
 from frameworks.integrated_delta.functs import (
     compute_kappa_confounding_bases,
     get_kappa_orthogonalization_settings as get_ib_kappa_orthogonalization_settings,
+    mh_update_delta_k,
+    mh_update_delta_hyperparams,
     orthogonalize_kappa_field as ib_orthogonalize_kappa_field,
     run_delta_sampler,
 )
@@ -114,6 +116,90 @@ class KappaOrthogonalizationTests(unittest.TestCase):
                     0.0,
                     atol=1e-8,
                 )
+
+    def test_ib_mh_evaluates_likelihood_on_projected_proposals(self):
+        class RecordingEmulator:
+            def __init__(self):
+                self.theta_inputs = []
+
+            def predict(self, inputs, return_std=False):
+                self.theta_inputs.extend(inputs[:, 1:].copy())
+                mean = inputs[:, 1] + inputs[:, 2]
+                std = np.full(len(inputs), 0.05)
+                return (mean, std) if return_std else mean
+
+        x = np.linspace(0.0, 1.0, 5)[:, None]
+        theta = np.array([0.2, 0.4])
+        emulator = RecordingEmulator()
+        basis = np.ones((len(x), 1))
+        covariance = np.eye(len(x))
+
+        def project_state(fields):
+            return np.asarray([
+                ib_orthogonalize_kappa_field(
+                    fields[parameter], basis, covariance
+                )
+                for parameter in range(fields.shape[0])
+            ])
+
+        initial = np.vstack((
+            np.linspace(-1.0, 1.0, len(x)),
+            np.linspace(1.0, -0.5, len(x)),
+        ))
+        np.random.seed(23)
+        updated, accepted = mh_update_delta_k(
+            0,
+            initial.copy(),
+            theta,
+            ell_k=0.5,
+            var_k=1.0,
+            x_obs=x,
+            y_obs=np.zeros(len(x)),
+            gp_eta=emulator,
+            sigma2=0.1,
+            mh_scale=0.0,
+            basis=np.eye(2),
+            state_projection=project_state,
+        )
+
+        self.assertTrue(accepted)
+        evaluated_corrections = np.asarray(emulator.theta_inputs) - theta
+        self.assertEqual(len(evaluated_corrections), 2 * len(x))
+        for correction in evaluated_corrections.reshape(2, len(x), 2):
+            for parameter in range(2):
+                np.testing.assert_allclose(
+                    basis.T @ correction[:, parameter],
+                    0.0,
+                    atol=1e-10,
+                )
+        # The GP state remains the latent raw field; only its evaluated effect
+        # is projected before the likelihood and constraint calculations.
+        np.testing.assert_array_equal(updated, initial)
+
+    def test_ib_hyperparameter_proposals_include_projection_target_change(self):
+        x = np.linspace(0.0, 1.0, 5)[:, None]
+        evaluated = []
+
+        def target_adjustment(ell, variance):
+            evaluated.append((ell, variance))
+            return 0.0 if np.allclose((ell, variance), (0.5, 1.0)) else -np.inf
+
+        np.random.seed(31)
+        ell, variance, accepted = mh_update_delta_hyperparams(
+            delta_k=np.zeros(len(x)),
+            ell=0.5,
+            var=1.0,
+            x_md=x,
+            prior_ell={"mu": -0.5, "sigma": 1.0},
+            prior_var={"mu": 0.0, "sigma": 1.0},
+            mh_scales={"log_ell_delta": 0.1, "log_var_delta": 0.1},
+            target_adjustment=target_adjustment,
+        )
+
+        self.assertFalse(accepted)
+        self.assertEqual((ell, variance), (0.5, 1.0))
+        self.assertEqual(len(evaluated), 2)
+        self.assertIn((0.5, 1.0), evaluated)
 
     def test_weighted_method_config_is_independent_of_basis_method(self):
         settings = get_kappa_orthogonalization_settings({

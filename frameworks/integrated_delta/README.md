@@ -77,7 +77,75 @@ confounding traces \(B_{jk} = (\operatorname{pinv}(G)D_k\kappa_k)_j\) in
 `output_settings.figure_options.kappa_confounding_trace` to `false` to disable
 the plot; the CSV trace is still written.
 
+### Sensitivity-split weighted prior (IB)
+
+For two-parameter IB runs, adding a fixed `lambda` to the weighted projection
+settings selects the sensitivity-split prior. The sensitivity basis and joint
+covariance are fixed at the initial calibration theta. Parameter corrections
+are nondimensionalized by the simulator parameter ranges (the internal
+min-max-normalized scale is one); the shared GP length scale and seen-field
+amplitude are geometric averages of the configured kappa rho and sigma prior
+means, respectively. The constant-shift prior standard deviation is \(s_c=s\),
+and the unseen-field scale is \(\tau=s/\sqrt{\lambda}\). Without `lambda`, IB
+retains the existing weighted-projection sampler.
+
+```json
+"orthogonalization_settings": {
+  "kappa": {
+    "method": "weighted_sensitivity_projection",
+    "settings": {
+      "enabled": true,
+      "lambda": 10,
+      "proposal_step_size": 0.15,
+      "theta_epsilon": 1e-4,
+      "pinv_rcond": 1e-10
+    }
+  }
+}
+```
+
+The sampler uses pCN updates for the constant, sensitivity-aligned seen field,
+and sensitivity-orthogonal unseen field. It applies the existing kappa-theta
+constraint using the joint covariance and reports only projected
+\(\kappa_\perp\). `results/sensitivity_split_posterior_summary.csv` contains
+the posterior \( \hat n(x)=q(x)^T(\kappa_\perp(x)-c) \) summary, while
+`sensitivity_split_summary.json` records \(\lambda\), \(s\), \(\tau\), and the
+maximum off-diagonal \(B_{jk}\). The existing `kappa_confounding_trace.csv`
+contains the full \(B_{jk}\) traces.
+
+To compare fixed values \(\lambda=1,10,100\) using an IB config:
+
+```bash
+python tests/run_ib_sensitivity_split_lambda.py \
+  --lambdas none 1 10 100 --n-mcmc 12000 --burn-in 2000
+```
+
+The runner writes isolated per-\(\lambda\) configs/results and compares
+posterior responses across all runs. The `none` entry removes `lambda` from
+the weighted orthogonalization settings, so it runs the existing weighted
+projection sampler without the sensitivity-split prior; the unseen-component
+plot includes only numeric \(\lambda\) runs. Both experiment runners
+accept `--n-mcmc`, `--burn-in`, and paired `--rho-log-mu`,
+`--rho-log-sigma`, `--sigma-log-mu`, and `--sigma-log-sigma` values to override
+the first two kappa priors in `hyperprior_settings.kappa_fields` order. For
+example, `--rho-log-mu -1.0 -0.5` sets the two rho prior log-means. The split
+sampler prints log-target, noise variance, maximum absolute kappa, constant
+shift, recent block acceptance rates, and proposal step sizes every 50
+iterations by default; set `--progress-interval` to change the cadence.
+Use `--baseline-config`, `--output-dir`, `--lambdas`, or `--prepare-only` to
+customize the experiment.
+
 ## MCMC diagnostics
+
+Before calibration, IB also writes `emulator_prior_predictive.png` and
+`emulator_prior_predictive.csv`. They show the emulator mean and ±2 predictive
+standard deviations at the fixed reference \(\theta^0\), overlaid with the
+simulator design runs and observations in physical units. For multivariate
+application domains, separate emulator curves are drawn at each observed level
+of the additional domain coordinates. This isolates emulator uncertainty at
+the reference parameter from the later calibration posterior. Disable it with
+`output_settings.figure_options.emulator_prior_predictive: false`; customize
+the image name with `emulator_prior_predictive_filename`.
 
 IB writes `mcmc_diagnostics.png` by default, combining kappa-field hyperparameter
 traces with their configured hyperprior ranges, rolling field-acceptance rates,
@@ -85,6 +153,9 @@ and adaptive proposal step sizes. The burn-in interval is shaded and its end is
 marked on each panel. Set `output_settings.figure_options.mcmc_diagnostics` to
 `false` to disable the combined figure, or configure
 `mcmc_diagnostics_filename` to change its filename.
+Calibration also prints a concise state/acceptance diagnostic every 50
+iterations. Configure `calibration_settings.orthogonalization_settings.kappa.settings.progress_interval`
+to change the interval for both the legacy and sensitivity-split samplers.
 
 ## Independent MCMC chains
 

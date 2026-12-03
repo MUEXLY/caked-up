@@ -1,3 +1,4 @@
+import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -1245,6 +1246,228 @@ def plot_external_validation(
     return path
 
 
+def plot_emulator_prior_predictive(
+    gp_eta,
+    x_sim,
+    y_sim,
+    x_obs,
+    y_obs,
+    theta_reference_normalized,
+    theta_reference_physical,
+    domain_bounds,
+    response_means,
+    response_scales,
+    domain_labels,
+    response_labels,
+    figures_directory,
+    theta_labels=None,
+    simulation_set_label="Simulation",
+    observation_set_label="Observation",
+    filename="emulator_prior_predictive.png",
+    csv_filename="emulator_prior_predictive.csv",
+    n_grid=200,
+):
+    """Plot the pre-calibration emulator at reference theta with raw data."""
+    x_sim = np.asarray(x_sim, dtype=float)
+    y_sim = np.asarray(y_sim, dtype=float)
+    x_obs = np.asarray(x_obs, dtype=float)
+    y_obs = np.asarray(y_obs, dtype=float)
+    if x_sim.ndim == 1:
+        x_sim = x_sim[:, None]
+    if x_obs.ndim == 1:
+        x_obs = x_obs[:, None]
+    if y_sim.ndim == 1:
+        y_sim = y_sim[:, None]
+    if y_obs.ndim == 1:
+        y_obs = y_obs[:, None]
+    theta_reference_normalized = np.asarray(
+        theta_reference_normalized, dtype=float
+    ).reshape(-1)
+    theta_reference_physical = np.asarray(
+        theta_reference_physical, dtype=float
+    ).reshape(-1)
+    domain_bounds = np.asarray(domain_bounds, dtype=float)
+    response_means = np.asarray(response_means, dtype=float).reshape(-1)
+    response_scales = np.asarray(response_scales, dtype=float).reshape(-1)
+
+    n_domain = x_sim.shape[1]
+    n_responses = y_sim.shape[1]
+    if x_obs.shape[1] != n_domain or domain_bounds.shape != (n_domain, 2):
+        raise ValueError("Simulation, observation, and domain dimensions must match")
+    if y_obs.shape[1] != n_responses:
+        raise ValueError("Simulation and observation response counts must match")
+    if len(response_means) != n_responses or len(response_scales) != n_responses:
+        raise ValueError("Response scales must match the response count")
+    if len(response_labels) != n_responses or len(domain_labels) != n_domain:
+        raise ValueError("Axis labels must match their data dimensions")
+    if len(theta_reference_normalized) != len(theta_reference_physical):
+        raise ValueError("Normalized and physical reference theta must match")
+    if theta_labels is None:
+        theta_labels = [
+            f"theta{index + 1}"
+            for index in range(len(theta_reference_physical))
+        ]
+    if len(theta_labels) != len(theta_reference_physical):
+        raise ValueError("theta_labels must match the theta reference")
+    if np.any(response_scales <= 0):
+        raise ValueError("Response scales must be positive")
+    if n_grid < 2:
+        raise ValueError("n_grid must be at least two")
+
+    domain_ranges = domain_bounds[:, 1] - domain_bounds[:, 0]
+    if np.any(domain_ranges <= 0):
+        raise ValueError("Each application-domain coordinate must have a positive range")
+    if n_domain > 1:
+        contexts = np.unique(np.round(x_obs[:, 1:], decimals=12), axis=0)
+    else:
+        contexts = np.empty((1, 0), dtype=float)
+
+    context_colors = plt.get_cmap("viridis")(
+        np.linspace(0.15, 0.85, len(contexts))
+    )
+    x_grid = np.linspace(domain_bounds[0, 0], domain_bounds[0, 1], n_grid)
+    figure, axes = plt.subplots(
+        n_responses,
+        1,
+        figsize=(9, max(4.5, 3.8 * n_responses)),
+        squeeze=False,
+        sharex=True,
+    )
+    csv_rows = []
+    theta_description = ", ".join(
+        f"{_math_label(label)}={value:.4g}"
+        for label, value in zip(
+            theta_labels, theta_reference_physical
+        )
+    )
+
+    for response_index, axis in enumerate(axes[:, 0]):
+        axis.scatter(
+            x_sim[:, 0],
+            y_sim[:, response_index],
+            color="0.55",
+            alpha=0.25,
+            s=18,
+            label=simulation_set_label,
+            zorder=1,
+        )
+        for context_index, context in enumerate(contexts):
+            context_mask = (
+                np.ones(len(x_obs), dtype=bool)
+                if n_domain == 1
+                else np.all(
+                    np.isclose(x_obs[:, 1:], context, rtol=0.0, atol=1e-10),
+                    axis=1,
+                )
+            )
+            context_label = ", ".join(
+                f"{label}={value:.4g}"
+                for label, value in zip(domain_labels[1:], context)
+            )
+            if context_label:
+                context_label = f" ({context_label})"
+            color = context_colors[context_index]
+            axis.scatter(
+                x_obs[context_mask, 0],
+                y_obs[context_mask, response_index],
+                color=[color],
+                edgecolor="black",
+                linewidth=0.5,
+                s=42,
+                label=f"{observation_set_label}{context_label}",
+                zorder=4,
+            )
+
+            domain_grid = np.tile(
+                np.concatenate(([0.0], context)),
+                (n_grid, 1),
+            )
+            domain_grid[:, 0] = x_grid
+            domain_grid_normalized = (
+                domain_grid - domain_bounds[:, 0]
+            ) / domain_ranges
+            theta_grid = np.tile(
+                theta_reference_normalized, (n_grid, 1)
+            )
+            emulator_inputs = np.hstack((domain_grid_normalized, theta_grid))
+            prediction_mean, prediction_std = gp_eta.predict(
+                emulator_inputs,
+                return_std=True,
+            )
+            prediction_mean = np.asarray(prediction_mean, dtype=float)
+            prediction_std = np.asarray(prediction_std, dtype=float)
+            if prediction_mean.ndim == 1:
+                prediction_mean = prediction_mean[:, None]
+            if prediction_std.ndim == 1:
+                prediction_std = prediction_std[:, None]
+
+            mean_physical = (
+                prediction_mean[:, response_index] * response_scales[response_index]
+                + response_means[response_index]
+            )
+            std_physical = (
+                prediction_std[:, response_index] * response_scales[response_index]
+            )
+            lower = mean_physical - 2.0 * std_physical
+            upper = mean_physical + 2.0 * std_physical
+            axis.plot(
+                x_grid,
+                mean_physical,
+                color=color,
+                linewidth=2,
+                label=f"Emulator mean{context_label}",
+                zorder=3,
+            )
+            axis.fill_between(
+                x_grid,
+                lower,
+                upper,
+                color=color,
+                alpha=0.18,
+                label="Emulator mean ±2 SD" if context_index == 0 else None,
+                zorder=2,
+            )
+            for grid_index in range(n_grid):
+                row = {
+                    label: value
+                    for label, value in zip(domain_labels, domain_grid[grid_index])
+                }
+                row.update({
+                    "response": response_labels[response_index],
+                    "theta_reference_physical": json.dumps(
+                        theta_reference_physical.tolist()
+                    ),
+                    "emulator_mean": mean_physical[grid_index],
+                    "emulator_std": std_physical[grid_index],
+                    "emulator_variance": std_physical[grid_index] ** 2,
+                    "lower_95": lower[grid_index],
+                    "upper_95": upper[grid_index],
+                })
+                csv_rows.append(row)
+
+        axis.set_ylabel(_math_label(response_labels[response_index]))
+        axis.set_title(f"{_math_label(response_labels[response_index])} at reference θ")
+        axis.grid(True, alpha=0.25)
+        axis.legend(fontsize="small", ncol=2)
+
+    axes[-1, 0].set_xlabel(_math_label(domain_labels[0]))
+    figure.suptitle(
+        f"Pre-calibration emulator at reference θ ({theta_description})",
+        y=1.01,
+    )
+    figure.tight_layout()
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    figure.savefig(path, dpi=160, bbox_inches="tight")
+    plt.close(figure)
+    pd.DataFrame(csv_rows).to_csv(
+        os.path.join(figures_directory, csv_filename),
+        index=False,
+    )
+    print(f"Saved emulator prior predictive figure to {path}")
+    return path
+
+
 def generate_rawData_figure(
     model_data,
     obs_data,
@@ -1408,24 +1631,46 @@ def plot_ib_mcmc_diagnostics(
     filename="mcmc_diagnostics.png",
     acceptance_window=50,
     target_acceptance=0.35,
+    hyperparameter_labels=None,
+    acceptance_labels=None,
+    step_size_labels=None,
+    hyperparameters_fixed=False,
 ):
     """Plot GP hyperparameters, field acceptance, and proposal scales together."""
     trace = np.asarray(hyperparameter_trace, dtype=float)
     if trace.ndim != 3 or trace.shape[2] != 2:
         raise ValueError("hyperparameter_trace must have shape (steps, groups, 2)")
-    n_states, n_groups, _ = trace.shape
+    n_states, n_hyperparameter_groups, _ = trace.shape
     n_iterations = n_states - 1
-    if n_groups == 0:
+    if n_hyperparameter_groups == 0:
         raise ValueError("At least one kappa hyperparameter trace is required")
-    if len(parameter_labels) != n_groups or len(hyperparameter_priors) != n_groups:
+    hyperparameter_labels = (
+        list(parameter_labels)
+        if hyperparameter_labels is None
+        else list(hyperparameter_labels)
+    )
+    acceptance_labels = (
+        list(parameter_labels)
+        if acceptance_labels is None
+        else list(acceptance_labels)
+    )
+    step_size_labels = (
+        list(parameter_labels)
+        if step_size_labels is None
+        else list(step_size_labels)
+    )
+    if (
+        len(hyperparameter_labels) != n_hyperparameter_groups
+        or len(hyperparameter_priors) != n_hyperparameter_groups
+    ):
         raise ValueError("Labels and hyperpriors must match the trace groups")
 
     step_sizes = np.asarray(step_size_trace, dtype=float)
-    if step_sizes.shape != (n_states, n_groups):
+    if step_sizes.shape != (n_states, len(step_size_labels)):
         raise ValueError(
-            "step_size_trace must have shape (steps, hyperparameter groups)"
+            "step_size_trace must match the step-size labels and trace length"
         )
-    if len(accept_trace) != n_groups or any(
+    if len(accept_trace) != len(acceptance_labels) or any(
         len(values) != n_iterations for values in accept_trace
     ):
         raise ValueError("Each acceptance trace must match the MCMC iteration count")
@@ -1433,19 +1678,19 @@ def plot_ib_mcmc_diagnostics(
     if burn_in < 0 or burn_in > n_iterations:
         raise ValueError("burn_in must be between zero and the iteration count")
 
-    n_rows = n_groups + 2
-    fig = plt.figure(figsize=(13, max(7, 2.6 * n_groups + 5)))
+    n_rows = n_hyperparameter_groups + 2
+    fig = plt.figure(figsize=(13, max(7, 2.6 * n_hyperparameter_groups + 5)))
     grid = fig.add_gridspec(
         n_rows,
         2,
-        height_ratios=[1] * n_groups + [1.25, 1.0],
+        height_ratios=[1] * n_hyperparameter_groups + [1.25, 1.0],
         hspace=0.5,
         wspace=0.3,
     )
     parameter_names = (r"$\rho$", r"$\sigma^2$")
     iterations = np.arange(n_states)
 
-    for group in range(n_groups):
+    for group in range(n_hyperparameter_groups):
         prior = hyperparameter_priors[group]
         for column, name in enumerate(("ell_prior", "var_prior")):
             ax = fig.add_subplot(grid[group, column])
@@ -1473,7 +1718,11 @@ def plot_ib_mcmc_diagnostics(
                 trace[:, group, column],
                 color="tab:blue",
                 linewidth=1.0,
-                label="MCMC state",
+                label=(
+                    "Fixed value"
+                    if hyperparameters_fixed
+                    else "MCMC state"
+                ),
             )
             ax.axhline(
                 trace[0, group, column],
@@ -1492,12 +1741,12 @@ def plot_ib_mcmc_diagnostics(
             ax.set_xlim(0, max(n_iterations, 1))
             ax.set_xlabel("MCMC iteration")
             ax.set_ylabel(parameter_names[column])
-            ax.set_title(f"{_math_label(parameter_labels[group])}: {name}")
+            ax.set_title(f"{_math_label(hyperparameter_labels[group])}: {name}")
             ax.grid(True, alpha=0.25)
             if group == 0 and column == 0:
                 ax.legend(loc="best", fontsize="small")
 
-    acceptance_axis = fig.add_subplot(grid[n_groups, :])
+    acceptance_axis = fig.add_subplot(grid[n_hyperparameter_groups, :])
     window = max(1, int(acceptance_window))
     for group, values in enumerate(accept_trace):
         accepts = np.asarray(values, dtype=float)
@@ -1512,7 +1761,7 @@ def plot_ib_mcmc_diagnostics(
         acceptance_axis.plot(
             np.arange(1, n_iterations + 1),
             rolling,
-            label=_math_label(parameter_labels[group]),
+            label=_math_label(acceptance_labels[group]),
         )
     acceptance_axis.axhline(
         target_acceptance,
@@ -1530,15 +1779,19 @@ def plot_ib_mcmc_diagnostics(
     acceptance_axis.set_ylabel(f"Rolling acceptance ({window} iterations)")
     acceptance_axis.set_title("Kappa-field acceptance")
     acceptance_axis.grid(True, alpha=0.25)
-    acceptance_axis.legend(loc="best", ncol=min(n_groups + 2, 5), fontsize="small")
+    acceptance_axis.legend(
+        loc="best",
+        ncol=min(len(acceptance_labels) + 2, 5),
+        fontsize="small",
+    )
 
-    step_axis = fig.add_subplot(grid[n_groups + 1, :])
-    for group in range(n_groups):
+    step_axis = fig.add_subplot(grid[n_hyperparameter_groups + 1, :])
+    for group in range(len(step_size_labels)):
         step_axis.step(
             iterations,
             step_sizes[:, group],
             where="post",
-            label=_math_label(parameter_labels[group]),
+            label=_math_label(step_size_labels[group]),
         )
     step_axis.axvspan(0, burn_in, color="0.5", alpha=0.08)
     step_axis.axvline(
@@ -1549,9 +1802,14 @@ def plot_ib_mcmc_diagnostics(
     step_axis.set_ylabel("Proposal step size")
     step_axis.set_title("Kappa-field proposal step size")
     step_axis.grid(True, alpha=0.25)
-    step_axis.legend(loc="best", ncol=min(n_groups + 1, 5), fontsize="small")
+    step_axis.legend(
+        loc="best", ncol=min(len(step_size_labels) + 1, 5), fontsize="small"
+    )
 
-    fig.suptitle("IB MCMC diagnostics")
+    fig.suptitle(
+        "IB MCMC diagnostics"
+        + (" (shared GP hyperparameters fixed)" if hyperparameters_fixed else "")
+    )
     os.makedirs(figures_directory, exist_ok=True)
     path = os.path.join(figures_directory, filename)
     fig.savefig(path, dpi=150, bbox_inches="tight")

@@ -2,7 +2,6 @@ import numpy as np
 import copy
 from scipy.linalg import cholesky, cho_solve
 from scipy.stats import multivariate_normal, norm
-from scipy.stats import invgamma
 import json
 import pandas as pd
 
@@ -238,6 +237,26 @@ def get_kappa_orthogonalization_settings(calibration_settings):
         method_settings.get("theta_epsilon", basis_theta_epsilon)
     )
     pinv_rcond = float(method_settings.get("pinv_rcond", 1e-10))
+    lambda_value = method_settings.get("lambda")
+    if lambda_value is not None:
+        lambda_value = float(lambda_value)
+        if not np.isfinite(lambda_value) or lambda_value <= 0:
+            raise ValueError(
+                "weighted sensitivity lambda must be finite and positive"
+            )
+    proposal_step_size = float(method_settings.get("proposal_step_size", 0.15))
+    if not 0 < proposal_step_size <= 1:
+        raise ValueError(
+            "weighted sensitivity proposal_step_size must be in (0, 1]"
+        )
+    progress_interval = int(
+        calibration_settings.get(
+            "diagnostic_interval",
+            method_settings.get("progress_interval", 50),
+        )
+    )
+    if progress_interval < 1:
+        raise ValueError("calibration diagnostic_interval must be positive")
     if theta_epsilon <= 0:
         raise ValueError("kappa theta_epsilon must be positive")
     if pinv_rcond < 0:
@@ -248,6 +267,9 @@ def get_kappa_orthogonalization_settings(calibration_settings):
         "enabled": enabled,
         "theta_epsilon": theta_epsilon,
         "pinv_rcond": pinv_rcond,
+        "lambda": lambda_value,
+        "proposal_step_size": proposal_step_size,
+        "progress_interval": progress_interval,
     }
 
 
@@ -446,20 +468,6 @@ def run_delta_sampler(
         parameter_transforms=parameter_transforms,
         observable_transforms=observable_transforms,
     )
-    if directional_constraints["enabled"] and directional_constraints["mode"] == "hard":
-        theta_base = np.asarray(theta, dtype=float)
-        if theta_base.ndim == 1:
-            theta_base = np.broadcast_to(
-                theta_base, (len(x_obs), len(theta_base))
-            )
-        delta_z = initialize_hard_constraint_state(
-            delta_z,
-            lambda fields: theta_base + (basis @ fields).T,
-            gp_eta,
-            x_obs,
-            directional_constraints,
-        )
-        delta = basis @ delta_z
     configured_steps = np.array([prior["step_size"] for prior in kappa_hyperpriors])
     if np.ndim(mh_scale_delta) == 0:
         mh_scale_delta = np.full(dtheta, float(mh_scale_delta))
@@ -476,47 +484,52 @@ def run_delta_sampler(
     accept_delta = np.zeros(dtheta)
     target_accept = 0.35
 
+    def project_latent_fields(fields, parameter_override=None):
+        if not weighted_kappa_projection:
+            return fields
+        projected = []
+        for parameter in range(dtheta):
+            ell = ell_delta[parameter]
+            variance = var_delta[parameter]
+            if parameter_override and parameter_override[0] == parameter:
+                ell, variance = parameter_override[1:]
+            covariance = rbf_kernel(
+                x_obs, x_obs, ell=ell, var=variance
+            ) + 1e-8 * np.eye(len(x_obs))
+            projected.append(orthogonalize_kappa_field(
+                fields[parameter],
+                confounding_bases[parameter],
+                covariance,
+                pinv_rcond,
+            ))
+        return np.asarray(projected)
+
+    if directional_constraints["enabled"] and directional_constraints["mode"] == "hard":
+        theta_base = np.asarray(theta, dtype=float)
+        if theta_base.ndim == 1:
+            theta_base = np.broadcast_to(
+                theta_base, (len(x_obs), len(theta_base))
+            )
+        delta_z = initialize_hard_constraint_state(
+            delta_z,
+            lambda fields: theta_base
+            + (basis @ project_latent_fields(fields)).T,
+            gp_eta,
+            x_obs,
+            directional_constraints,
+        )
+        delta = basis @ project_latent_fields(delta_z)
+
     for iteration in range(n_mcmc):
         for k in range(dtheta):
-            previous_delta_z = delta_z.copy()
             delta_z, accepted = mh_update_delta_k(
                 k, delta_z, theta, ell_delta[k], var_delta[k],
                 x_obs, y_obs, gp_eta, sigma2, mh_scale_delta[k],
                 constraints=directional_constraints,
                 basis=basis,
+                state_projection=project_latent_fields,
             )
-            if weighted_kappa_projection and accepted:
-                covariance = rbf_kernel(
-                    x_obs, x_obs, ell=ell_delta[k], var=var_delta[k]
-                ) + 1e-8 * np.eye(len(x_obs))
-                projected = orthogonalize_kappa_field(
-                    delta_z[k],
-                    confounding_bases[k],
-                    covariance,
-                    pinv_rcond,
-                )
-                projected_state = delta_z.copy()
-                projected_state[k] = projected
-                if (
-                    directional_constraints["enabled"]
-                    and directional_constraints["mode"] == "hard"
-                ):
-                    theta_base = np.asarray(theta, dtype=float)
-                    if theta_base.ndim == 1:
-                        theta_base = np.broadcast_to(
-                            theta_base, (len(x_obs), len(theta_base))
-                        )
-                    score = monotonicity_log_penalty(
-                        gp_eta,
-                        x_obs,
-                        theta_base + (basis @ projected_state).T,
-                        directional_constraints,
-                    )
-                    if not np.isfinite(score):
-                        projected_state = previous_delta_z
-                        accepted = False
-                delta_z = projected_state
-            delta = basis @ delta_z
+            delta = basis @ project_latent_fields(delta_z)
             accept_delta[k] += accepted
 
         if iteration < burn_in and (iteration + 1) % 50 == 0:
@@ -525,15 +538,54 @@ def run_delta_sampler(
 
         for k in range(dtheta):
             prior_ell, prior_var = _prior_for_kappa(kappa_hyperpriors, k)
+
+            def projected_likelihood(ell, variance, parameter=k):
+                projected_fields = project_latent_fields(
+                    delta_z,
+                    (parameter, ell, variance),
+                )
+                physical_fields = basis @ projected_fields
+                score = float(log_likelihood_embedded(
+                    y_obs,
+                    x_obs,
+                    theta,
+                    physical_fields,
+                    gp_eta,
+                    sigma2,
+                ))
+                if directional_constraints.get("enabled"):
+                    theta_base = np.asarray(theta, dtype=float)
+                    if theta_base.ndim == 1:
+                        theta_base = np.broadcast_to(
+                            theta_base, (len(x_obs), len(theta_base))
+                        )
+                    score += monotonicity_log_penalty(
+                        gp_eta,
+                        x_obs,
+                        theta_base + physical_fields.T,
+                        directional_constraints,
+                    )
+                return score
+
             ell_delta[k], var_delta[k], _ = mh_update_delta_hyperparams(
                 delta_z[k], ell_delta[k], var_delta[k], x_obs,
                 prior_ell, prior_var, mh_scales[k],
                 allow_singular_covariance=allow_singular_covariance,
+                target_adjustment=(
+                    projected_likelihood if weighted_kappa_projection else None
+                ),
             )
+        delta = basis @ project_latent_fields(delta_z)
         sigma2 = gibbs_sigma2(
-            y_obs, x_obs, theta, basis @ delta_z, gp_eta, 2.0, 0.5
+            y_obs,
+            x_obs,
+            theta,
+            delta,
+            gp_eta,
+            2.0,
+            0.5,
+            sigma2,
         )
-        delta = basis @ delta_z
         delta_chain[iteration] = delta
 
     return delta_chain, ell_delta, var_delta
@@ -872,7 +924,8 @@ def log_prior_hyperparams(ell, var, prior_ell, prior_var):
 def mh_update_delta_hyperparams(
     delta_k, ell, var, x_md,
     prior_ell, prior_var,
-    mh_scales, allow_singular_covariance=False
+    mh_scales, allow_singular_covariance=False,
+    target_adjustment=None,
 ):
     log_ell_prop = np.log(ell) + mh_scales["log_ell_delta"] * np.random.randn()
     log_var_prop = np.log(var) + mh_scales["log_var_delta"] * np.random.randn()
@@ -892,25 +945,173 @@ def mh_update_delta_hyperparams(
         multivariate_normal.logpdf(delta_k, mean=np.zeros(len(delta_k)), cov=K_prop, allow_singular=allow_singular_covariance)
         + log_prior_hyperparams(ell_prop, var_prop, prior_ell, prior_var)
     )
+    if target_adjustment is not None:
+        logp_curr += target_adjustment(ell, var)
+        logp_prop += target_adjustment(ell_prop, var_prop)
 
     if np.log(np.random.rand()) < (logp_prop - logp_curr):
         return ell_prop, var_prop, True
     else:
         return ell, var, False
     
-def gibbs_sigma2(y_obs, x_obs, theta, delta, gp_eta, a, b):
+def _log_sigma2_conditional(log_sigma2, residuals, emulator_variances, a, b):
+    """Log conditional density in log-variance coordinates, up to a constant."""
+    if not np.isfinite(log_sigma2) or log_sigma2 > np.log(np.finfo(float).max):
+        return -np.inf
+    if log_sigma2 < -700:
+        return -np.inf
+    with np.errstate(divide="ignore"):
+        log_emulator_variances = np.log(emulator_variances)
+    log_variances = np.logaddexp(log_sigma2, log_emulator_variances)
+    prior_rate = b * np.exp(-log_sigma2)
+    return float(
+        -a * log_sigma2
+        - prior_rate
+        - 0.5 * np.sum(
+            log_variances
+            + residuals**2 * np.exp(-log_variances)
+        )
+    )
 
-    resid = np.zeros_like(y_obs)
 
-    for i in range(len(y_obs)):
-        theta_star = theta + delta[:, i]
-        m_i, _ = eta_predict(x_obs[i], theta_star, gp_eta)
-        resid[i] = y_obs[i] - m_i
+def gibbs_sigma2(
+    y_obs,
+    x_obs,
+    theta,
+    delta,
+    gp_eta,
+    a,
+    b,
+    current_sigma2,
+    slice_width=1.0,
+    max_steps_out=100,
+):
+    """Draw sigma2 from its exact heteroskedastic likelihood conditional."""
+    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    x_obs = np.asarray(x_obs, dtype=float)
+    delta = np.asarray(delta, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    current_sigma2 = float(current_sigma2)
+    a = float(a)
+    b = float(b)
+    if len(x_obs) != len(y_obs) or delta.shape[1] != len(y_obs):
+        raise ValueError("Observation, domain, and kappa lengths must match")
+    if not np.isfinite(current_sigma2) or current_sigma2 <= 0:
+        raise ValueError("current_sigma2 must be finite and positive")
+    if not np.isfinite(a) or a <= 0 or not np.isfinite(b) or b <= 0:
+        raise ValueError("Inverse-gamma shape and scale must be positive")
+    if slice_width <= 0 or max_steps_out < 1:
+        raise ValueError("Slice width and stepping-out limit must be positive")
 
-    a_post = a + len(y_obs)/2
-    b_post = b + 0.5*np.sum(resid**2)
+    residuals = np.empty(len(y_obs), dtype=float)
+    emulator_variances = np.empty(len(y_obs), dtype=float)
+    for index in range(len(y_obs)):
+        mean, variance = eta_predict(
+            x_obs[index],
+            theta + delta[:, index],
+            gp_eta,
+        )
+        residuals[index] = y_obs[index] - float(mean)
+        emulator_variances[index] = float(variance)
+    if (
+        not np.all(np.isfinite(residuals))
+        or not np.all(np.isfinite(emulator_variances))
+        or np.any(emulator_variances < 0)
+    ):
+        raise ValueError("Emulator means and variances must be finite and valid")
 
-    return invgamma.rvs(a_post, scale=b_post)
+    def log_density(value):
+        return _log_sigma2_conditional(
+            value, residuals, emulator_variances, a, b
+        )
+    current_log_sigma2 = np.log(current_sigma2)
+    slice_level = log_density(current_log_sigma2) + np.log(np.random.random())
+
+    left = current_log_sigma2 - slice_width * np.random.random()
+    right = left + slice_width
+    left_steps = np.random.randint(max_steps_out)
+    right_steps = max_steps_out - 1 - left_steps
+    while left_steps > 0 and log_density(left) > slice_level:
+        left -= slice_width
+        left_steps -= 1
+    while right_steps > 0 and log_density(right) > slice_level:
+        right += slice_width
+        right_steps -= 1
+
+    for _ in range(10000):
+        proposal = np.random.uniform(left, right)
+        if log_density(proposal) >= slice_level:
+            return float(np.exp(proposal))
+        if proposal < current_log_sigma2:
+            left = proposal
+        else:
+            right = proposal
+    raise RuntimeError("sigma2 slice sampler failed to find a valid draw")
+
+
+def posterior_predictive_moments(
+    x_obs,
+    theta,
+    delta_chain,
+    sigma2_chain,
+    gp_eta,
+    burn_in,
+    n_samples,
+    rng=None,
+):
+    """Compute post-burn-in predictive moments including emulator and noise variance."""
+    x_obs = np.asarray(x_obs, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    delta_chain = np.asarray(delta_chain, dtype=float)
+    sigma2_chain = np.asarray(sigma2_chain, dtype=float)
+    burn_in = int(burn_in)
+    n_samples = int(n_samples)
+    if delta_chain.ndim != 3:
+        raise ValueError("delta_chain must have shape (iterations, parameters, observations)")
+    if sigma2_chain.shape != (delta_chain.shape[0],):
+        raise ValueError("sigma2_chain must have one value per MCMC iteration")
+    if theta.ndim != 1 or theta.size != delta_chain.shape[1]:
+        raise ValueError("theta must match the parameter dimension of delta_chain")
+    if x_obs.ndim != 2:
+        raise ValueError("x_obs must have shape (observations, dimensions)")
+    if x_obs.shape[0] != delta_chain.shape[2]:
+        raise ValueError("x_obs and delta_chain observation counts must match")
+    if not 0 <= burn_in < len(delta_chain):
+        raise ValueError("burn_in must leave at least one posterior iteration")
+    if n_samples < 1:
+        raise ValueError("n_samples must be positive")
+    posterior_indices = np.arange(burn_in, len(delta_chain))
+    if rng is None:
+        rng = np.random
+    sample_indices = rng.choice(
+        posterior_indices,
+        size=n_samples,
+        replace=n_samples > len(posterior_indices),
+    )
+
+    conditional_means = np.empty((n_samples, len(x_obs)), dtype=float)
+    conditional_variances = np.empty_like(conditional_means)
+    for sample_index, iteration in enumerate(sample_indices):
+        if not np.isfinite(sigma2_chain[iteration]) or sigma2_chain[iteration] <= 0:
+            raise ValueError("Posterior sigma2 draws must be finite and positive")
+        for observation_index, domain in enumerate(x_obs):
+            mean, emulator_variance = eta_predict(
+                domain,
+                theta + delta_chain[iteration, :, observation_index],
+                gp_eta,
+            )
+            conditional_means[sample_index, observation_index] = float(mean)
+            conditional_variances[sample_index, observation_index] = (
+                float(emulator_variance) + sigma2_chain[iteration]
+            )
+
+    predictive_mean = conditional_means.mean(axis=0)
+    predictive_variance = np.mean(
+        conditional_variances + conditional_means**2,
+        axis=0,
+    ) - predictive_mean**2
+    predictive_variance = np.maximum(predictive_variance, 0.0)
+    return predictive_mean, np.sqrt(predictive_variance), sample_indices
 
 def eta_predict(x, theta_star, gp_eta):
 
@@ -1033,6 +1234,7 @@ def mh_update_delta_k(
     mh_scale,
     constraints=None,
     basis=None,
+    state_projection=None,
 ):
     No = len(x_obs)
     if basis is None:
@@ -1049,7 +1251,12 @@ def mh_update_delta_k(
     delta_prop[k] = proposal
 
     def log_posterior(candidate):
-        physical_candidate = basis @ candidate
+        projected_candidate = (
+            state_projection(candidate)
+            if state_projection is not None
+            else candidate
+        )
+        physical_candidate = basis @ projected_candidate
         value = float(np.sum(log_likelihood_embedded(
             y_obs, x_obs, theta, physical_candidate, gp_eta, sigma2
         )))

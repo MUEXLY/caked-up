@@ -103,6 +103,8 @@
         "figures_path": "figures/",
         "figure_options":{
             "data_priors": true,
+            "emulator_prior_predictive": true,
+            "emulator_prior_predictive_filename": "emulator_prior_predictive.png",
             "radar_plot": true,
             "radar_animation": true,
             "posterior_predict_normalized": true,
