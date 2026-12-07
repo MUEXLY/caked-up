@@ -116,7 +116,7 @@ contains the full \(B_{jk}\) traces.
 To compare fixed values \(\lambda=1,10,100\) using an IB config:
 
 ```bash
-python tests/run_ib_sensitivity_split_lambda.py \
+python tests/sensitivity_split_sampler/run_ib_sensitivity_split_lambda.py \
   --lambdas none 1 10 100 --n-mcmc 12000 --burn-in 2000
 ```
 

@@ -1635,11 +1635,14 @@ def plot_ib_mcmc_diagnostics(
     acceptance_labels=None,
     step_size_labels=None,
     hyperparameters_fixed=False,
+    hyperparameter_fields=None,
 ):
     """Plot GP hyperparameters, field acceptance, and proposal scales together."""
     trace = np.asarray(hyperparameter_trace, dtype=float)
-    if trace.ndim != 3 or trace.shape[2] != 2:
-        raise ValueError("hyperparameter_trace must have shape (steps, groups, 2)")
+    if trace.ndim != 3 or trace.shape[2] not in (2, 3):
+        raise ValueError(
+            "hyperparameter_trace must have shape (steps, groups, 2 or 3)"
+        )
     n_states, n_hyperparameter_groups, _ = trace.shape
     n_iterations = n_states - 1
     if n_hyperparameter_groups == 0:
@@ -1678,23 +1681,42 @@ def plot_ib_mcmc_diagnostics(
     if burn_in < 0 or burn_in > n_iterations:
         raise ValueError("burn_in must be between zero and the iteration count")
 
+    hyperparameter_fields = (
+        [
+            ("ell_prior", r"$\rho$"),
+            ("var_prior", r"$\sigma^2$"),
+        ]
+        if hyperparameter_fields is None and trace.shape[2] == 2
+        else hyperparameter_fields
+    )
+    if hyperparameter_fields is None:
+        hyperparameter_fields = [
+            ("ell_prior", r"$\ell$"),
+            ("var_prior", r"$s^2$"),
+            ("tau_var_prior", r"$\tau^2$"),
+        ]
+    if len(hyperparameter_fields) != trace.shape[2]:
+        raise ValueError("Hyperparameter fields must match the trace columns")
+    n_columns = len(hyperparameter_fields)
     n_rows = n_hyperparameter_groups + 2
-    fig = plt.figure(figsize=(13, max(7, 2.6 * n_hyperparameter_groups + 5)))
+    fig = plt.figure(figsize=(
+        6.5 * n_columns,
+        max(7, 2.6 * n_hyperparameter_groups + 5),
+    ))
     grid = fig.add_gridspec(
         n_rows,
-        2,
+        n_columns,
         height_ratios=[1] * n_hyperparameter_groups + [1.25, 1.0],
         hspace=0.5,
         wspace=0.3,
     )
-    parameter_names = (r"$\rho$", r"$\sigma^2$")
     iterations = np.arange(n_states)
 
     for group in range(n_hyperparameter_groups):
         prior = hyperparameter_priors[group]
-        for column, name in enumerate(("ell_prior", "var_prior")):
+        for column, (prior_name, name) in enumerate(hyperparameter_fields):
             ax = fig.add_subplot(grid[group, column])
-            prior_parameters = prior[name]
+            prior_parameters = prior[prior_name]
             mu = float(prior_parameters["mu"])
             sigma = float(prior_parameters["sigma"])
             lower = np.exp(mu - 1.96 * sigma)
@@ -1740,7 +1762,7 @@ def plot_ib_mcmc_diagnostics(
             ax.set_yscale("log")
             ax.set_xlim(0, max(n_iterations, 1))
             ax.set_xlabel("MCMC iteration")
-            ax.set_ylabel(parameter_names[column])
+            ax.set_ylabel(name)
             ax.set_title(f"{_math_label(hyperparameter_labels[group])}: {name}")
             ax.grid(True, alpha=0.25)
             if group == 0 and column == 0:
@@ -1777,7 +1799,7 @@ def plot_ib_mcmc_diagnostics(
     acceptance_axis.set_ylim(0, 1)
     acceptance_axis.set_xlabel("MCMC iteration")
     acceptance_axis.set_ylabel(f"Rolling acceptance ({window} iterations)")
-    acceptance_axis.set_title("Kappa-field acceptance")
+    acceptance_axis.set_title("Sampler block acceptance")
     acceptance_axis.grid(True, alpha=0.25)
     acceptance_axis.legend(
         loc="best",
@@ -1800,7 +1822,7 @@ def plot_ib_mcmc_diagnostics(
     step_axis.set_xlim(0, max(n_iterations, 1))
     step_axis.set_xlabel("MCMC iteration")
     step_axis.set_ylabel("Proposal step size")
-    step_axis.set_title("Kappa-field proposal step size")
+    step_axis.set_title("Proposal scale")
     step_axis.grid(True, alpha=0.25)
     step_axis.legend(
         loc="best", ncol=min(len(step_size_labels) + 1, 5), fontsize="small"

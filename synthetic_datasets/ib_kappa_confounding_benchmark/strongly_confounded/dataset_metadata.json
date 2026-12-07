@@ -1,0 +1,75 @@
+{
+  "case": "strongly_confounded",
+  "seed": 2026,
+  "domain": {
+    "x": [
+      0.0,
+      10.0
+    ],
+    "z_levels": [
+      0.8,
+      0.9,
+      1.0,
+      1.1,
+      1.2
+    ]
+  },
+  "n_observations": 10,
+  "observations_per_z": {
+    "0.8": 2,
+    "0.9": 2,
+    "1.0": 2,
+    "1.1": 2,
+    "1.2": 2
+  },
+  "n_simulations": 50,
+  "theta_simulation_bounds": [
+    -4.0,
+    4.0
+  ],
+  "theta_baseline": [
+    3.552713678800501e-17,
+    -4.4408920985006264e-17
+  ],
+  "noise_fraction_of_clean_observation_sd": 0.01,
+  "noise_sd": 0.006694756929213336,
+  "jacobian_correlation_on_experimental_grid": 0.9401663614869744,
+  "simulator": "eta(x,z,theta) = theta1*(1 + 0.6*sin(2*pi*x/10)) + theta2*z*(1 + 0.6*sin(2*pi*x/10)) + 0.2*x",
+  "jacobian": [
+    "J1(x,z) = 1 + 0.6*sin(2*pi*x/10)",
+    "J2(x,z) = z*(1 + 0.6*sin(2*pi*x/10))"
+  ],
+  "kappa_truth": [
+    {
+      "offset": 0.0,
+      "terms": [
+        {
+          "coefficient": 0.3,
+          "function": "jacobian_ratio",
+          "numerator": 2,
+          "denominator": 1
+        }
+      ]
+    },
+    {
+      "offset": 0.0,
+      "terms": [
+        {
+          "coefficient": -0.25,
+          "function": "jacobian_ratio",
+          "numerator": 1,
+          "denominator": 2
+        }
+      ]
+    }
+  ],
+  "expected_off_diagonal_B": {
+    "B21": 0.3,
+    "B12": -0.25
+  },
+  "observation_equivalent_theta_shift": [
+    -0.25,
+    0.3
+  ],
+  "interpretation": "The strongly confounded case is intentionally not pointwise-identifiable: its kappa effects equal a constant theta shift. Use it to assess confounding removal, not pointwise kappa recovery. The control has constant kappa and zero off-diagonal B."
+}

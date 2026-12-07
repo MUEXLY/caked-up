@@ -244,6 +244,14 @@ def get_kappa_orthogonalization_settings(calibration_settings):
             raise ValueError(
                 "weighted sensitivity lambda must be finite and positive"
             )
+    projection_strength = float(method_settings.get("projection_strength", 1.0))
+    if (
+        not np.isfinite(projection_strength)
+        or not 0.0 <= projection_strength <= 1.0
+    ):
+        raise ValueError(
+            "kappa projection_strength must be finite and between 0 and 1"
+        )
     proposal_step_size = float(method_settings.get("proposal_step_size", 0.15))
     if not 0 < proposal_step_size <= 1:
         raise ValueError(
@@ -268,6 +276,7 @@ def get_kappa_orthogonalization_settings(calibration_settings):
         "theta_epsilon": theta_epsilon,
         "pinv_rcond": pinv_rcond,
         "lambda": lambda_value,
+        "projection_strength": projection_strength,
         "proposal_step_size": proposal_step_size,
         "progress_interval": progress_interval,
     }
@@ -1180,20 +1189,31 @@ def compute_kappa_confounding_bases(x_obs, theta, gp_eta, eps=1e-4, rcond=1e-10)
     return sensitivity, bases
 
 
-def orthogonalize_kappa_field(kappa, basis, covariance, rcond=1e-10):
+def orthogonalize_kappa_field(
+    kappa, basis, covariance, rcond=1e-10, projection_strength=1.0
+):
     kappa = np.asarray(kappa, dtype=float)
     basis = np.asarray(basis, dtype=float)
     covariance = np.asarray(covariance, dtype=float)
+    projection_strength = float(projection_strength)
+    if (
+        not np.isfinite(projection_strength)
+        or not 0.0 <= projection_strength <= 1.0
+    ):
+        raise ValueError(
+            "projection_strength must be finite and between 0 and 1"
+        )
     if basis.shape[0] != kappa.size:
         raise ValueError("confounding basis must have one row per kappa value")
     if covariance.shape != (kappa.size, kappa.size):
         raise ValueError("kappa covariance must be square and match kappa")
-    if basis.shape[1] == 0:
+    if basis.shape[1] == 0 or projection_strength == 0.0:
         return kappa.copy()
     weighted_basis = covariance @ basis
-    return kappa - weighted_basis @ np.linalg.pinv(
+    projected_component = weighted_basis @ np.linalg.pinv(
         basis.T @ weighted_basis, rcond=rcond
     ) @ (basis.T @ kappa)
+    return kappa - projection_strength * projected_component
 
 
 def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):

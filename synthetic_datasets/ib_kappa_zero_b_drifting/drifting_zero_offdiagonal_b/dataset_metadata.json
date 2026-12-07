@@ -1,0 +1,60 @@
+{
+  "case": "drifting_zero_offdiagonal_b",
+  "seed": 2027,
+  "n_observations": 10,
+  "observations_per_z": {
+    "0.8": 2,
+    "0.9": 2,
+    "1.0": 2,
+    "1.1": 2,
+    "1.2": 2
+  },
+  "n_simulations": 50,
+  "domain": {
+    "x": [
+      0.0,
+      10.0
+    ],
+    "z_levels": [
+      0.8,
+      0.9,
+      1.0,
+      1.1,
+      1.2
+    ]
+  },
+  "theta_baseline_selected": [
+    3.552713678800501e-17,
+    5.329070518200751e-17
+  ],
+  "theta_true_baseline": [
+    1.0,
+    -0.8
+  ],
+  "theta_baseline_offset": [
+    1.0,
+    -0.8
+  ],
+  "noise_fraction_of_clean_observation_sd": 0.01,
+  "noise_sd": 0.00871409907643835,
+  "simulator": "eta(x,z,theta) = theta1*(1 + 0.6*sin(2*pi*x/10)) + theta2*z*(1 + 0.6*sin(2*pi*x/10)) + 0.2*x",
+  "jacobian": [
+    "J1(x,z) = 1 + 0.6*sin(2*pi*x/10)",
+    "J2(x,z) = z*(1 + 0.6*sin(2*pi*x/10))"
+  ],
+  "kappa_formula": {
+    "alpha": 1.5919794748179463,
+    "beta": 1.4555443090270415,
+    "amplitude1": 0.45,
+    "amplitude2": 0.35,
+    "kappa1": "theta_true_baseline_1 + 0.45*(sin(2*pi*x/10) - alpha*J2/J1)",
+    "kappa2": "theta_true_baseline_2 + 0.35*(cos(2*pi*x/10) - beta*J1/J2)",
+    "construction": "alpha and beta are computed against the opposite Jacobian column residualized against the target column, matching the off-diagonal coordinates of the Moore-Penrose inverse."
+  },
+  "expected_off_diagonal_B": {
+    "B21": 6.2727600891321345e-15,
+    "B12": -1.5543122344752192e-15
+  },
+  "max_absolute_off_diagonal_B": 6.2727600891321345e-15,
+  "interpretation": "theta0 is the selected simulator-parameter mean, while true theta* has a distinct baseline and both kappa fields drift over the application domain. The drift is constructed to have zero cross-parameter sensitivity attribution on the observation grid."
+}

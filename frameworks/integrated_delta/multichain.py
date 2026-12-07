@@ -425,7 +425,9 @@ def plot_chain_overlays(
         with (path / "posterior_predictive_chain_summary.csv").open(
             encoding="utf-8", newline=""
         ) as stream:
-            predictive.append(list(csv.DictReader(stream)))
+            rows = list(csv.DictReader(stream))
+            rows.sort(key=lambda row: float(row["x"]))
+            predictive.append(rows)
     if any(not rows for rows in predictive):
         raise ValueError("Posterior predictive summary is empty for a chain")
     reference_x = np.asarray([float(row["x"]) for row in predictive[0]])

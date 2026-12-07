@@ -552,10 +552,15 @@ def main(config_path="config.json"):
             lambda_value=kappa_orthogonalization["lambda"],
             rcond=kappa_orthogonalization["pinv_rcond"],
             confounding_bases=computed_confounding_bases,
+            projection_strength=kappa_orthogonalization[
+                "projection_strength"
+            ],
         )
         print(
-            "Using sensitivity-split kappa prior with fixed "
-            f"lambda={sensitivity_split_model['lambda']:g}."
+            "Using sensitivity-split kappa prior with "
+            f"lambda={sensitivity_split_model['lambda']:g} and "
+            "projection strength="
+            f"{sensitivity_split_model['projection_strength']:g}."
         )
     delta_z = np.zeros((dtheta, No))
     if (
@@ -597,6 +602,7 @@ def main(config_path="config.json"):
                 kappa_confounding_bases[parameter],
                 covariance,
                 kappa_orthogonalization["pinv_rcond"],
+                kappa_orthogonalization["projection_strength"],
             ))
         return np.asarray(projected)
 
@@ -683,6 +689,7 @@ def main(config_path="config.json"):
     kappa_projection_overlap_before = []
     kappa_projection_overlap_after = []
     split_hyperparameter_labels = None
+    split_hyperparameter_fields = None
     split_acceptance_labels = None
     split_step_size_labels = None
 
@@ -884,14 +891,7 @@ def main(config_path="config.json"):
             model=sensitivity_split_model,
             n_mcmc=Nmcmc,
             burn_in=burnin,
-            proposal_step_size=float(
-                kappa_orthogonalization.get(
-                    "proposal_step_size",
-                    kappa_orthogonalization["proposal_step_size"],
-                )
-            ),
             adapt_interval=adapt_interval,
-            target_acceptance=target_accept,
             physical_constraints=directional_constraints,
             progress_interval=kappa_orthogonalization["progress_interval"],
         )
@@ -902,12 +902,18 @@ def main(config_path="config.json"):
         hyperparameter_trace = split_results["hyperparameter_trace"]
         hyperparameter_priors = split_results["hyperparameter_priors"]
         split_hyperparameter_labels = split_results["hyperparameter_labels"]
+        split_hyperparameter_fields = split_results["hyperparameter_fields"]
         split_acceptance_labels = split_results["acceptance_labels"]
         split_step_size_labels = split_results["step_size_labels"]
         n_hat_chain = split_results["n_hat_chain"]
         c_chain = split_results["c_chain"]
+        m_chain = split_results["m_chain"]
+        n_chain = split_results["n_chain"]
+        component_kappa_chain = split_results["component_kappa_chain"]
+        reconstruction_error_chain = split_results["reconstruction_error_chain"]
+        log_target_chain = split_results["log_target_chain"]
         print(
-            "Sensitivity-split acceptance rates:",
+            "Sensitivity-split hyperparameter acceptance rates:",
             split_results["accepted_counts"] / Nmcmc,
         )
 
@@ -1013,6 +1019,7 @@ def main(config_path="config.json"):
     if sensitivity_split_enabled:
         posterior_n_hat = n_hat_chain[posterior_start:]
         posterior_c = c_chain[posterior_start:]
+        posterior_m = m_chain[posterior_start:]
         split_rows = {
             label: x_obs_phys[:, index]
             for index, label in enumerate(app_labels)
@@ -1020,6 +1027,8 @@ def main(config_path="config.json"):
         split_rows.update({
             "n_hat_mean": posterior_n_hat.mean(axis=0),
             "n_hat_std": posterior_n_hat.std(axis=0),
+            "m_mean": posterior_m.mean(axis=0),
+            "m_std": posterior_m.std(axis=0),
         })
         for parameter_index in range(2):
             split_rows[f"c{parameter_index + 1}_mean"] = (
@@ -1035,6 +1044,99 @@ def main(config_path="config.json"):
             results_directory, "sensitivity_split_posterior_summary.csv"
         )
         pd.DataFrame(split_rows).to_csv(split_csv_path, index=False)
+
+        component_means = component_kappa_chain[posterior_start:].mean(axis=0)
+        posterior_kappa_mean = delta_chain[posterior_start:].mean(axis=0)
+        reconstruction_rows = []
+        component_names = ("constant", "seen", "unseen", "component_sum")
+        for parameter_index, parameter in enumerate(theta_parameter_names):
+            for point, x_value in enumerate(x_obs_phys[:, 0]):
+                row = {
+                    app_labels[0]: x_value,
+                    "parameter": parameter,
+                    "parameter_label": kappa_labels[parameter_index],
+                    "kappa_posterior_mean": (
+                        posterior_kappa_mean[parameter_index, point]
+                        * theta_range[parameter_index]
+                    ),
+                    "reconstruction_error": (
+                        component_means[3, parameter_index, point]
+                        - posterior_kappa_mean[parameter_index, point]
+                    ) * theta_range[parameter_index],
+                }
+                for component_index, component_name in enumerate(component_names):
+                    row[f"{component_name}_mean"] = (
+                        component_means[component_index, parameter_index, point]
+                        * theta_range[parameter_index]
+                    )
+                reconstruction_rows.append(row)
+        reconstruction_path = os.path.join(
+            results_directory, "sensitivity_split_component_reconstruction.csv"
+        )
+        pd.DataFrame(reconstruction_rows).to_csv(reconstruction_path, index=False)
+
+        trace_rows = {
+            "iteration": np.arange(1, Nmcmc + 1),
+            "burn_in": np.full(Nmcmc, burnin),
+            "log_target": log_target_chain,
+            "sigma2": sigma2_chain,
+            "ell": hyperparameter_trace[1:, 0, 0],
+            "s2": hyperparameter_trace[1:, 0, 1],
+            "tau2": hyperparameter_trace[1:, 0, 2],
+            "c1": c_chain[:, 0],
+            "c2": c_chain[:, 1],
+            "m_rms": np.sqrt(np.mean(m_chain**2, axis=1)),
+            "n_rms": np.sqrt(np.mean(n_chain**2, axis=1)),
+            "n_hat_rms": np.sqrt(np.mean(n_hat_chain**2, axis=1)),
+            "kappa_constant_rms": np.sqrt(np.mean(
+                (component_kappa_chain[:, 0] * theta_range[None, :, None]) ** 2,
+                axis=(1, 2),
+            )),
+            "kappa_seen_rms": np.sqrt(np.mean(
+                (component_kappa_chain[:, 1] * theta_range[None, :, None]) ** 2,
+                axis=(1, 2),
+            )),
+            "kappa_unseen_rms": np.sqrt(np.mean(
+                (component_kappa_chain[:, 2] * theta_range[None, :, None]) ** 2,
+                axis=(1, 2),
+            )),
+            "kappa_sum_rms": np.sqrt(np.mean(
+                (component_kappa_chain[:, 3] * theta_range[None, :, None]) ** 2,
+                axis=(1, 2),
+            )),
+            "reconstruction_error_max": np.max(
+                reconstruction_error_chain * theta_range[None, :], axis=1
+            ),
+        }
+        for parameter_index in range(dtheta):
+            parameter_name = f"kappa{parameter_index + 1}"
+            physical_field = delta_chain_phys[:, parameter_index, :]
+            trace_rows[f"{parameter_name}_mean"] = np.mean(
+                physical_field, axis=1
+            )
+            trace_rows[f"{parameter_name}_rms"] = np.sqrt(np.mean(
+                physical_field**2, axis=1
+            ))
+            for point, value in enumerate(x_obs_phys[:, 0]):
+                trace_rows[
+                    f"{parameter_name}_obs_{point + 1:02d}"
+                ] = physical_field[:, point]
+        for block_index, block_name in enumerate(("ell", "s")):
+            trace_rows[f"accept_{block_name}"] = np.asarray(
+                accept_trace[block_index], dtype=float
+            )
+            trace_rows[f"step_{block_name}"] = mh_scale_trace[1:, block_index]
+        trace_rows["slice_shrinkages"] = split_results[
+            "slice_shrinkage_trace"
+        ]
+        trace_rows["slice_evaluations"] = split_results[
+            "slice_evaluation_trace"
+        ]
+        diagnostic_trace_path = os.path.join(
+            results_directory, "sensitivity_split_diagnostic_trace.csv"
+        )
+        pd.DataFrame(trace_rows).to_csv(diagnostic_trace_path, index=False)
+
         _, confounding_trace = compute_kappa_confounding_trace(
             kappa_sensitivities,
             delta_chain,
@@ -1051,6 +1153,9 @@ def main(config_path="config.json"):
         split_summary = {
             "method": "weighted_sensitivity_projection",
             "fixed_lambda": sensitivity_split_model["lambda"],
+            "projection_strength": sensitivity_split_model[
+                "projection_strength"
+            ],
             "lambda_hat": (
                 sensitivity_split_model["s"]
                 ** 2 / sensitivity_split_model["tau"] ** 2
@@ -1063,7 +1168,7 @@ def main(config_path="config.json"):
             "parameter_scale_internal": [1.0, 1.0],
             "maximum_absolute_off_diagonal_B": max_abs_confounding,
             "posterior_samples": int(len(posterior_n_hat)),
-            "kappa_reported": "projected kappa_perp",
+            "kappa_reported": "kappa after configured projection",
         }
         split_json_path = os.path.join(
             results_directory, "sensitivity_split_summary.json"
@@ -1910,9 +2015,9 @@ def main(config_path="config.json"):
             acceptance_window=adapt_interval,
             target_acceptance=target_accept,
             hyperparameter_labels=split_hyperparameter_labels,
+            hyperparameter_fields=split_hyperparameter_fields,
             acceptance_labels=split_acceptance_labels,
             step_size_labels=split_step_size_labels,
-            hyperparameters_fixed=sensitivity_split_enabled,
         )
 
     if figure_options['acceptance_trajectory']:
