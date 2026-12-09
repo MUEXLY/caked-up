@@ -424,6 +424,7 @@ class SensitivitySplitTests(unittest.TestCase):
             {
                 "n_mcmc": 200,
                 "burn_in": 50,
+                "theta0": [0.8, -0.5],
                 "rho_log_mu": [-2.0, -3.0],
                 "rho_log_sigma": [0.2, 0.3],
                 "sigma_log_mu": [-0.4, -0.6],
@@ -436,6 +437,11 @@ class SensitivitySplitTests(unittest.TestCase):
             overridden["calibration_settings"]["N_mcmc"], 200
         )
         self.assertEqual(overridden["calibration_settings"]["burn_in"], 50)
+        theta_fixed_settings = overridden["calibration_settings"][
+            "theta_settings"
+        ]["fixed_settings"]
+        self.assertFalse(theta_fixed_settings["use_mean"])
+        self.assertEqual(theta_fixed_settings["fixed_values"], [0.8, -0.5])
         overridden_fields = overridden["hyperprior_settings"]["kappa_fields"]
         self.assertEqual(overridden_fields["kappa1"]["rho"]["log_mu"], -2.0)
         self.assertEqual(overridden_fields["kappa2"]["rho"]["log_sigma"], 0.3)

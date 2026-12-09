@@ -15,16 +15,31 @@ experiments are opt-in and are not started by test discovery.
 | `ib_kappa_orthogonality_comparison/` | Orthogonality comparison runner and tests |
 | `ib_kappa_zero_b_drifting/` | Drifting zero-\(B\) benchmark tests |
 | `ib_multivariate_exponential_sine/` | Exponential-sine benchmark tests |
+| `generate_ib_multivariate_surface_benchmark.py` | Generator for the known x-z kappa surface benchmark |
 | `ib_posterior_consistency/` | Posterior consistency tests |
 | `integrated_delta/` | Integrated-delta diagnostic and normalization tests |
 | `multichain_tests/` | Multi-chain sampler tests |
 | `multivariate_persistent_sensitivity/` | Persistent-sensitivity benchmark tests |
 | `orthogonality/` | Kappa orthogonalization and config migration tests |
 | `sensitivity_split_sampler/` | Sensitivity-split runners and tests |
+| `split-lambda-hyperparam-sweep/` | IB lambda and kappa-hyperprior sweep with Slurm pipeline |
 | `synthetic_problem_generation_tests/` | Synthetic-data generator tests |
 
 Benchmark generator helpers remain at the `tests/` root because multiple
 benchmark tests import them directly.
+
+Generate the compact 10-observation/50-simulation benchmark with known kappa
+variation in both application coordinates using:
+
+```bash
+python tests/generate_ib_multivariate_surface_benchmark.py
+```
+
+The generated config enables cross-validation and true-kappa surface overlays.
+The known fields and exact equations are recorded in
+`synthetic_datasets/ib_multivariate_surface_truth/x_z_dependent_kappa/`.
+Its `known_response_surface.csv` provides the exact simulator response surface
+for overlaying on the multichain and per-chain posterior-predictive surfaces.
 
 Submit the two other full calibration experiments to Slurm from the repository
 root with:
@@ -91,6 +106,11 @@ Compare fixed sensitivity-split strengths with:
 python tests/sensitivity_split_sampler/run_ib_sensitivity_split_lambda.py \
   --lambdas none 1 10 100 --n-mcmc 12000 --burn-in 2000
 ```
+
+Use `--theta0 THETA1 THETA2` to prescribe a fixed physical reference theta
+instead of the simulator-design mean; for example, add `--theta0 0 0` to
+compare each method from a zero reference. Use `--prepare-only` to inspect the
+generated configs without launching MCMC.
 
 Two unorthogonalized references are added automatically. `No orthogonality
 (original priors)` disables all configured orthogonality methods and uses the

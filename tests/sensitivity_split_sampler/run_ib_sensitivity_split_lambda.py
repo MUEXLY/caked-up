@@ -25,13 +25,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = (
     REPO_ROOT
     / "synthetic_datasets"
-    / "ib_kappa_zero_b_drifting"
-    / "drifting_zero_offdiagonal_b"
+    / "ib_multivariate_surface_truth"
+    / "x_z_dependent_kappa"
     / "config.json"
 )
 DEFAULT_OUTPUT_DIR = (
     REPO_ROOT / "results" / "ib_sensitivity_split_lambda"
-    / "diagnostic_tests" / "zero_b_drifting" / "sampler_updates"
+    / "diagnostic_tests" / "x_z_thetaSensitivity" / "surface_test_flexiblePrior3"
 )
 IB_MAIN = REPO_ROOT / "frameworks" / "integrated_delta" / "main.py"
 DISABLED_VALIDATIONS = (
@@ -125,6 +125,20 @@ def _apply_run_settings(config: dict, run_settings: dict | None) -> None:
         calibration["burn_in"] = int(burn_in)
     if calibration.get("burn_in", 0) > calibration.get("N_mcmc", 0):
         raise ValueError("burn_in cannot exceed N_mcmc")
+
+    theta0_values = run_settings.get("theta0")
+    if theta0_values is not None:
+        theta0_values = np.asarray(theta0_values, dtype=float)
+        if theta0_values.shape != (2,) or not np.all(np.isfinite(theta0_values)):
+            raise ValueError(
+                "theta0 must contain two finite physical values for this benchmark"
+            )
+        theta_settings = calibration.setdefault("theta_settings", {})
+        theta_settings["theta_initialization"] = "fixed"
+        theta_settings["fixed_settings"] = {
+            "use_mean": False,
+            "fixed_values": theta0_values.tolist(),
+        }
 
     prior_overrides = {
         "rho": (
@@ -1499,6 +1513,16 @@ def main() -> None:
     parser.add_argument("--n-mcmc", type=int, help="Override calibration N_mcmc.")
     parser.add_argument("--burn-in", type=int, help="Override calibration burn_in.")
     parser.add_argument(
+        "--theta0",
+        type=float,
+        nargs=2,
+        metavar=("THETA1", "THETA2"),
+        help=(
+            "Set the fixed physical theta0 for the two calibrated parameters "
+            "instead of using the simulator-design mean."
+        ),
+    )
+    parser.add_argument(
         "--rho-log-mu", type=float, nargs=2, metavar=("KAPPA1", "KAPPA2"),
         help="Override log_mu for the two kappa rho lognormal priors.",
     )
@@ -1551,6 +1575,7 @@ def main() -> None:
         for key in (
             "n_mcmc",
             "burn_in",
+            "theta0",
             "rho_log_mu",
             "rho_log_sigma",
             "sigma_log_mu",

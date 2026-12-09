@@ -9,6 +9,13 @@
             "random_seed": 2025
         },
         "theta_initialization":"fixed",
+        "theta_settings": {
+            "theta_initialization": "fixed",
+            "fixed_settings": {
+                "use_mean": true,
+                "fixed_values": []
+            }
+        },
         "posterior_predictive_samples": 200,
         "allow_singular_covariance": true,
         "physical_constraints": {
@@ -101,6 +108,14 @@
     },
     "output_settings":{
         "figures_path": "figures/",
+        "multivariate_surface_settings": {
+            "enabled": true,
+            "cutout_planes_per_dimension": 3,
+            "grid_points_per_dimension": 40,
+            "individual_chain_plots": true,
+            "show_true_kappa": true,
+            "show_true_response": true
+        },
         "figure_options":{
             "data_priors": true,
             "emulator_prior_predictive": true,

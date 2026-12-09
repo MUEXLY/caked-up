@@ -14,11 +14,13 @@ try:  # package import from the combined application
     from .functs import _prior_for_kappa
     from .multichain import (
         compute_kappa_confounding_trace,
+        load_true_response_surface,
         run_multichain_if_enabled,
         sample_gaussian_prior_field,
         write_kappa_field_summary,
         write_kappa_confounding_trace,
         write_kappa_trace_summary,
+        write_multivariate_surface_summary,
         write_posterior_predictive_summary,
     )
     from .sensitivity_split import (
@@ -31,11 +33,13 @@ except ImportError:  # direct execution by the GUI or HPC scripts
     from functs import _prior_for_kappa
     from multichain import (
         compute_kappa_confounding_trace,
+        load_true_response_surface,
         run_multichain_if_enabled,
         sample_gaussian_prior_field,
         write_kappa_field_summary,
         write_kappa_confounding_trace,
         write_kappa_trace_summary,
+        write_multivariate_surface_summary,
         write_posterior_predictive_summary,
     )
     from sensitivity_split import (
@@ -52,6 +56,51 @@ def _math_label(label):
     if label.startswith("\\"):
         return f"${label}$"
     return label
+
+
+def _fixed_theta_normalized(
+    theta_sim_normalized: np.ndarray,
+    theta_sim_physical: np.ndarray,
+    calibration_settings: dict,
+) -> np.ndarray:
+    """Resolve the fixed plug-in theta from the mean or configured physical values."""
+    theta_sim_normalized = np.asarray(theta_sim_normalized, dtype=float)
+    theta_sim_physical = np.asarray(theta_sim_physical, dtype=float)
+    if (
+        theta_sim_normalized.ndim != 2
+        or theta_sim_physical.ndim != 2
+        or theta_sim_normalized.shape != theta_sim_physical.shape
+    ):
+        raise ValueError(
+            "Normalized and physical simulator theta arrays must have matching "
+            "(simulations, parameters) shapes"
+        )
+    theta_settings = calibration_settings.get("theta_settings", {})
+    initialization = theta_settings.get(
+        "theta_initialization",
+        calibration_settings.get("theta_initialization", "fixed"),
+    )
+    if initialization != "fixed":
+        raise NotImplementedError(
+            "Only fixed theta initialization is currently implemented."
+        )
+    fixed_settings = theta_settings.get("fixed_settings", {})
+    if fixed_settings.get("use_mean", True):
+        return theta_sim_normalized.mean(axis=0)
+
+    fixed_values = np.asarray(fixed_settings.get("fixed_values", []), dtype=float)
+    if fixed_values.shape != (theta_sim_physical.shape[1],):
+        raise ValueError(
+            "calibration_settings.theta_settings.fixed_settings.fixed_values "
+            "must contain one physical theta0 value per calibrated parameter"
+        )
+    if not np.all(np.isfinite(fixed_values)):
+        raise ValueError("Configured physical theta0 values must be finite")
+    theta_min = theta_sim_physical.min(axis=0)
+    theta_range = theta_sim_physical.max(axis=0) - theta_min
+    if np.any(theta_range <= 0):
+        raise ValueError("Simulator theta ranges must be positive")
+    return (fixed_values - theta_min) / theta_range
 
 
 def main(config_path="config.json"):
@@ -319,7 +368,10 @@ def main(config_path="config.json"):
 
     # Simulator inputs
     x_sim = model_normalized[[col for col in model_normalized.columns if col.startswith('x_')]]
-    theta_sim = model_normalized[[col for col in model_normalized.columns if col.startswith('theta_')]]
+    theta_cols = [
+        col for col in model_normalized.columns if col.startswith("theta_")
+    ]
+    theta_sim = model_normalized[theta_cols]
     y_sim = model_normalized[[col for col in model_normalized.columns if col.startswith('y_')]]
 
     # Joint emulator input z = (x, theta)
@@ -461,13 +513,19 @@ def main(config_path="config.json"):
     # ============================================================
     # 3. Initialize θ (fixed plug-in estimate)
     # ============================================================
-    if calibration_settings['theta_initialization'] == 'fixed':
-        theta_fixed = theta_sim.mean(axis=0)
-
-        print("\nFixed theta used:")
-        print(theta_fixed)
-    else:
-        print("Only fixed theta initialization is currently implemented.")
+    theta_fixed = _fixed_theta_normalized(
+        theta_sim.to_numpy(dtype=float),
+        model_data[theta_cols].to_numpy(dtype=float),
+        calibration_settings,
+    )
+    print("\nFixed theta used (normalized):")
+    print(theta_fixed)
+    theta_min_fixed = model_data[theta_cols].min().to_numpy(dtype=float)
+    theta_range_fixed = (
+        model_data[theta_cols].max().to_numpy(dtype=float) - theta_min_fixed
+    )
+    print("\nFixed theta used (physical units):")
+    print(theta_fixed * theta_range_fixed + theta_min_fixed)
 
     if figure_options.get("emulator_prior_predictive", True):
         x_columns = [
@@ -988,8 +1046,6 @@ def main(config_path="config.json"):
     y_obs_col = [col for col in obs_data.columns if col.startswith('xi_')][0]
     x_sim_cols = [col for col in model_data.columns if col.startswith('x_')]
     y_sim_col = [col for col in model_data.columns if col.startswith('y_')][0]
-    theta_cols = [col for col in model_data.columns if col.startswith('theta_')]
-
     x_sim_min = model_data[x_sim_cols].min().to_numpy(dtype=float)
     x_sim_max = model_data[x_sim_cols].max().to_numpy(dtype=float)
 
@@ -1015,6 +1071,92 @@ def main(config_path="config.json"):
 
 
     delta_chain_phys = delta_chain * theta_range[:, None]
+
+    surface_settings = output_settings.get("multivariate_surface_settings", {})
+    if (
+        chain_index is not None
+        and len(app_labels) == 2
+        and surface_settings.get("enabled", True)
+    ):
+        grid_points = int(surface_settings.get("grid_points_per_dimension", 40))
+        if grid_points < 2:
+            raise ValueError(
+                "multivariate_surface_settings.grid_points_per_dimension "
+                "must be at least two"
+            )
+        true_kappa_fields = None
+        true_posterior_predictive = None
+        cross_validation_enabled = bool(
+            cross_validation_settings.get("conduct_cross_validation", False)
+        )
+        true_response_path = cross_validation_settings.get(
+            "true_response_surface_path"
+        )
+        if cross_validation_enabled and (
+            surface_settings.get("show_true_kappa", True)
+            or (
+                true_response_path
+                and surface_settings.get("show_true_response", True)
+            )
+        ):
+            coordinate_1 = np.linspace(x_sim_min[0], x_sim_max[0], grid_points)
+            coordinate_2 = np.linspace(x_sim_min[1], x_sim_max[1], grid_points)
+            mesh_1, mesh_2 = np.meshgrid(
+                coordinate_1, coordinate_2, indexing="ij"
+            )
+            surface_domain = np.column_stack((mesh_1.ravel(), mesh_2.ravel()))
+            if surface_settings.get("show_true_kappa", True):
+                known_theta_form = cross_validation_settings.get(
+                    "known_theta_form"
+                )
+                known_theta_config = cross_validation_settings.get(
+                    "known_theta_form_params", {}
+                ).get(known_theta_form, {})
+                true_kappa_fields = np.asarray([
+                    build_known_theta_field(
+                        known_theta_form,
+                        known_theta_config,
+                        surface_domain,
+                        parameter,
+                    ) - theta_fixed_phys[parameter]
+                    for parameter in range(dtheta)
+                ])
+            if (
+                true_response_path
+                and surface_settings.get("show_true_response", True)
+            ):
+                true_response_path = os.path.expanduser(true_response_path)
+                true_posterior_predictive = load_true_response_surface(
+                    true_response_path,
+                    surface_domain,
+                    app_labels,
+                )
+        write_multivariate_surface_summary(
+            results_directory,
+            x_obs_phys,
+            x_obs,
+            y_obs_phys,
+            x_sim_phys,
+            np.asarray(y_sim_phys, dtype=float).ravel(),
+            delta_chain,
+            delta_chain_phys,
+            sigma2_chain,
+            theta_fixed,
+            gp_eta,
+            posterior_start,
+            int(surface_settings.get(
+                "posterior_samples",
+                calibration_settings["posterior_predictive_samples"],
+            )),
+            np.column_stack((x_sim_min, x_sim_max)).T,
+            theta_range,
+            float(y_sim_mean),
+            float(y_sim_std),
+            app_labels,
+            grid_points_per_dimension=grid_points,
+            true_kappa_fields=true_kappa_fields,
+            true_posterior_predictive=true_posterior_predictive,
+        )
 
     if sensitivity_split_enabled:
         posterior_n_hat = n_hat_chain[posterior_start:]

@@ -11,7 +11,723 @@ import subprocess
 import sys
 
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
+from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+
+
+SURFACE_SUMMARY_FILENAME = "multivariate_surface_posterior_summary.csv"
+SURFACE_OBSERVATIONS_FILENAME = "multivariate_surface_observations.csv"
+
+
+def _math_label(label: str) -> str:
+    """Wrap configured LaTeX commands for Matplotlib mathtext."""
+    label = str(label)
+    if label.startswith("$") and label.endswith("$"):
+        return label
+    if label.startswith("\\"):
+        return f"${label}$"
+    return label
+
+
+def _math_subscript(label: str, index: int) -> str:
+    label = str(label)
+    if label.startswith("$") and label.endswith("$"):
+        label = label[1:-1]
+    return rf"${label}_{{{index}}}$"
+
+
+def _interpolate_to_surface(
+    source_domain: np.ndarray,
+    values: np.ndarray,
+    target_domain: np.ndarray,
+) -> np.ndarray:
+    """Interpolate a field over the domain, filling outside the hull by nearest."""
+    source_domain = np.asarray(source_domain, dtype=float)
+    values = np.asarray(values, dtype=float)
+    target_domain = np.asarray(target_domain, dtype=float)
+    if source_domain.ndim != 2 or source_domain.shape[1] != 2:
+        raise ValueError("source_domain must have shape (points, 2)")
+    if values.shape != (len(source_domain),):
+        raise ValueError("values must have one entry per source-domain point")
+    if target_domain.ndim != 2 or target_domain.shape[1] != 2:
+        raise ValueError("target_domain must have shape (points, 2)")
+    if len(source_domain) < 3 or np.linalg.matrix_rank(
+        source_domain - source_domain.mean(axis=0)
+    ) < 2:
+        raise ValueError("At least three non-collinear domain points are required")
+    linear = LinearNDInterpolator(source_domain, values, fill_value=np.nan)
+    interpolated = np.asarray(linear(target_domain), dtype=float).reshape(-1)
+    missing = ~np.isfinite(interpolated)
+    if np.any(missing):
+        nearest = NearestNDInterpolator(source_domain, values)
+        interpolated[missing] = nearest(target_domain[missing])
+    return interpolated
+
+
+def load_true_response_surface(
+    path: str | Path,
+    target_domain: np.ndarray,
+    domain_labels: list[str],
+    response_column: str = "true_response",
+) -> np.ndarray:
+    """Interpolate a benchmark's exact response surface onto a plotting grid."""
+    target_domain = np.asarray(target_domain, dtype=float)
+    if target_domain.ndim != 2 or target_domain.shape[1] != 2:
+        raise ValueError("target_domain must have shape (points, 2)")
+    if len(domain_labels) != 2:
+        raise ValueError("Two domain labels are required for a response surface")
+
+    with Path(path).open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        required_columns = [*domain_labels, response_column]
+        missing_columns = [
+            column for column in required_columns
+            if column not in (reader.fieldnames or [])
+        ]
+        if missing_columns:
+            raise ValueError(
+                f"True response surface is missing columns: {missing_columns}"
+            )
+        rows = list(reader)
+    if len(rows) < 3:
+        raise ValueError("True response surface needs at least three grid points")
+    source_domain = np.asarray([
+        [float(row[label]) for label in domain_labels] for row in rows
+    ])
+    values = np.asarray([float(row[response_column]) for row in rows])
+    return _interpolate_to_surface(source_domain, values, target_domain)
+
+
+def write_multivariate_surface_summary(
+    results_directory: str | Path,
+    observation_domain_physical: np.ndarray,
+    observation_domain_normalized: np.ndarray,
+    observation_response_physical: np.ndarray,
+    simulation_domain_physical: np.ndarray,
+    simulation_response_physical: np.ndarray,
+    delta_chain: np.ndarray,
+    delta_chain_physical: np.ndarray,
+    sigma2_chain: np.ndarray,
+    theta_fixed: np.ndarray,
+    gp_eta,
+    posterior_start: int,
+    posterior_samples: int,
+    domain_bounds_physical: np.ndarray,
+    theta_scales: np.ndarray,
+    response_offset: float,
+    response_scale: float,
+    domain_labels: list[str],
+    grid_points_per_dimension: int = 40,
+    true_kappa_fields: np.ndarray | None = None,
+    true_posterior_predictive: np.ndarray | None = None,
+) -> tuple[Path, Path]:
+    """Save chain-specific kappa and predictive summaries on a 2D grid."""
+    observation_domain_physical = np.asarray(
+        observation_domain_physical, dtype=float
+    )
+    observation_domain_normalized = np.asarray(
+        observation_domain_normalized, dtype=float
+    )
+    observation_response_physical = np.asarray(
+        observation_response_physical, dtype=float
+    ).reshape(-1)
+    simulation_domain_physical = np.asarray(
+        simulation_domain_physical, dtype=float
+    )
+    simulation_response_physical = np.asarray(
+        simulation_response_physical, dtype=float
+    ).reshape(-1)
+    delta_chain = np.asarray(delta_chain, dtype=float)
+    delta_chain_physical = np.asarray(delta_chain_physical, dtype=float)
+    sigma2_chain = np.asarray(sigma2_chain, dtype=float)
+    theta_fixed = np.asarray(theta_fixed, dtype=float).reshape(-1)
+    bounds = np.asarray(domain_bounds_physical, dtype=float)
+    theta_scales = np.asarray(theta_scales, dtype=float).reshape(-1)
+    if observation_domain_physical.ndim != 2 or observation_domain_physical.shape[1] != 2:
+        raise ValueError("Surface summaries require a two-coordinate domain")
+    if observation_domain_normalized.shape != observation_domain_physical.shape:
+        raise ValueError("Physical and normalized observation domains must match")
+    if simulation_domain_physical.ndim != 2 or simulation_domain_physical.shape[1] != 2:
+        raise ValueError("simulation_domain_physical must have shape (points, 2)")
+    if len(observation_response_physical) != len(observation_domain_physical):
+        raise ValueError("Observation responses and domains must have matching rows")
+    if len(simulation_response_physical) != len(simulation_domain_physical):
+        raise ValueError("Simulation responses and domains must have matching rows")
+    if delta_chain.ndim != 3 or delta_chain.shape[2] != len(observation_domain_physical):
+        raise ValueError("delta_chain must match the observation-domain point count")
+    if delta_chain_physical.shape != delta_chain.shape:
+        raise ValueError("Physical and normalized kappa chains must have matching shapes")
+    if sigma2_chain.shape != (len(delta_chain),):
+        raise ValueError("sigma2_chain must contain one variance per MCMC iteration")
+    if theta_fixed.shape != (delta_chain.shape[1],):
+        raise ValueError("theta_fixed must match the number of kappa fields")
+    if bounds.shape != (2, 2) or np.any(bounds[1] <= bounds[0]):
+        raise ValueError("domain_bounds_physical must be [[min1,min2],[max1,max2]]")
+    if theta_scales.shape != (delta_chain.shape[1],):
+        raise ValueError("theta_scales must match the number of kappa fields")
+    if true_kappa_fields is not None:
+        true_kappa_fields = np.asarray(true_kappa_fields, dtype=float)
+        expected_shape = (
+            delta_chain.shape[1],
+            grid_points_per_dimension**2,
+        )
+        if true_kappa_fields.shape != expected_shape:
+            raise ValueError(
+                "true_kappa_fields must have shape "
+                f"{expected_shape}, got {true_kappa_fields.shape}"
+            )
+    if true_posterior_predictive is not None:
+        true_posterior_predictive = np.asarray(
+            true_posterior_predictive, dtype=float
+        ).reshape(-1)
+        if true_posterior_predictive.shape != (
+            grid_points_per_dimension**2,
+        ):
+            raise ValueError(
+                "true_posterior_predictive must contain one value per "
+                "surface-grid point"
+            )
+        if not np.all(np.isfinite(true_posterior_predictive)):
+            raise ValueError("true_posterior_predictive must be finite")
+    if len(domain_labels) != 2:
+        raise ValueError("Two domain labels are required for surface summaries")
+    if posterior_start < 0 or posterior_start >= len(delta_chain):
+        raise ValueError("posterior_start must leave at least one posterior draw")
+    if posterior_samples < 1 or grid_points_per_dimension < 2:
+        raise ValueError("posterior_samples must be positive and grid resolution >= 2")
+    if not np.isfinite(response_scale) or response_scale <= 0:
+        raise ValueError("response_scale must be finite and positive")
+
+    coordinates_1 = np.linspace(bounds[0, 0], bounds[1, 0], grid_points_per_dimension)
+    coordinates_2 = np.linspace(bounds[0, 1], bounds[1, 1], grid_points_per_dimension)
+    mesh_1, mesh_2 = np.meshgrid(coordinates_1, coordinates_2, indexing="ij")
+    grid_physical = np.column_stack((mesh_1.ravel(), mesh_2.ravel()))
+    grid_normalized = (grid_physical - bounds[0]) / (bounds[1] - bounds[0])
+
+    posterior_indices = np.arange(posterior_start, len(delta_chain))
+    selected_indices = np.linspace(
+        0, len(posterior_indices) - 1,
+        min(int(posterior_samples), len(posterior_indices)),
+    ).round().astype(int)
+    posterior_indices = posterior_indices[selected_indices]
+    n_parameters = delta_chain.shape[1]
+    kappa_draws = np.empty(
+        (len(posterior_indices), n_parameters, len(grid_physical)),
+        dtype=float,
+    )
+    predictive_means = np.empty(
+        (len(posterior_indices), len(grid_physical)), dtype=float
+    )
+    predictive_variances = np.empty_like(predictive_means)
+    emulator_inputs = np.empty(
+        (len(grid_physical), len(grid_normalized[0]) + len(theta_fixed)),
+        dtype=float,
+    )
+    emulator_inputs[:, :2] = grid_normalized
+
+    for draw_index, iteration in enumerate(posterior_indices):
+        for parameter in range(n_parameters):
+            kappa_draws[draw_index, parameter] = _interpolate_to_surface(
+                observation_domain_physical,
+                delta_chain_physical[iteration, parameter],
+                grid_physical,
+            )
+        interpolated_delta = np.column_stack([
+            _interpolate_to_surface(
+                observation_domain_physical,
+                delta_chain[iteration, parameter],
+                grid_physical,
+            )
+            for parameter in range(n_parameters)
+        ])
+        emulator_inputs[:, 2:] = theta_fixed[None, :] + interpolated_delta
+        mean, emulator_std = gp_eta.predict(emulator_inputs, return_std=True)
+        predictive_means[draw_index] = (
+            np.asarray(mean, dtype=float).reshape(-1) * response_scale
+            + response_offset
+        )
+        predictive_variances[draw_index] = (
+            np.asarray(emulator_std, dtype=float).reshape(-1) ** 2
+            + sigma2_chain[iteration]
+        ) * response_scale**2
+
+    kappa_mean = kappa_draws.mean(axis=0)
+    kappa_std = kappa_draws.std(axis=0)
+    predictive_mean = predictive_means.mean(axis=0)
+    predictive_variance = np.mean(
+        predictive_variances + predictive_means**2, axis=0
+    ) - predictive_mean**2
+    predictive_std = np.sqrt(np.maximum(predictive_variance, 0.0))
+
+    results_directory = Path(results_directory)
+    results_directory.mkdir(parents=True, exist_ok=True)
+    summary_path = results_directory / SURFACE_SUMMARY_FILENAME
+    fieldnames = [
+        domain_labels[0], domain_labels[1],
+        *[
+            field
+            for parameter in range(n_parameters)
+            for field in (
+                f"kappa{parameter + 1}_mean",
+                f"kappa{parameter + 1}_std",
+            )
+        ],
+        *(
+            [f"true_kappa{parameter + 1}" for parameter in range(n_parameters)]
+            if true_kappa_fields is not None
+            else []
+        ),
+        "posterior_predictive_mean",
+        "posterior_predictive_std",
+        *(
+            ["true_posterior_predictive"]
+            if true_posterior_predictive is not None
+            else []
+        ),
+    ]
+    with summary_path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer.writeheader()
+        for point, coordinates in enumerate(grid_physical):
+            row = {
+                domain_labels[0]: coordinates[0],
+                domain_labels[1]: coordinates[1],
+                "posterior_predictive_mean": predictive_mean[point],
+                "posterior_predictive_std": predictive_std[point],
+            }
+            if true_posterior_predictive is not None:
+                row["true_posterior_predictive"] = (
+                    true_posterior_predictive[point]
+                )
+            for parameter in range(n_parameters):
+                row[f"kappa{parameter + 1}_mean"] = kappa_mean[parameter, point]
+                row[f"kappa{parameter + 1}_std"] = kappa_std[parameter, point]
+                if true_kappa_fields is not None:
+                    row[f"true_kappa{parameter + 1}"] = (
+                        true_kappa_fields[parameter, point]
+                    )
+            writer.writerow(row)
+
+    observations_path = results_directory / SURFACE_OBSERVATIONS_FILENAME
+    with observations_path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow([
+            domain_labels[0], domain_labels[1], "observed", "simulation"
+        ])
+        writer.writerows(
+            (x[0], x[1], y, "")
+            for x, y in zip(
+                observation_domain_physical, observation_response_physical
+            )
+        )
+        writer.writerows(
+            (x[0], x[1], "", y)
+            for x, y in zip(
+                simulation_domain_physical, simulation_response_physical
+            )
+        )
+    return summary_path, observations_path
+
+
+def plot_multivariate_surface_summaries(
+    chain_results: list[Path],
+    figures_directory: str | Path,
+    domain_labels: list[str],
+    kappa_labels: list[str],
+    response_label: str,
+    cutout_planes_per_dimension: int = 3,
+    figure_prefix: str = "multichain",
+) -> list[Path]:
+    """Plot pooled and per-chain surfaces with coordinate cutout slices."""
+    if cutout_planes_per_dimension < 1:
+        raise ValueError("cutout_planes_per_dimension must be positive")
+    chain_summaries = []
+    chain_observations = []
+    for path in chain_results:
+        summary_path = path / SURFACE_SUMMARY_FILENAME
+        observation_path = path / SURFACE_OBSERVATIONS_FILENAME
+        if not summary_path.is_file() or not observation_path.is_file():
+            return []
+        with summary_path.open(encoding="utf-8", newline="") as stream:
+            chain_summaries.append(list(csv.DictReader(stream)))
+        with observation_path.open(encoding="utf-8", newline="") as stream:
+            chain_observations.append(list(csv.DictReader(stream)))
+    if any(not rows for rows in chain_summaries):
+        raise ValueError("Multivariate surface summary is empty for a chain")
+
+    coordinate_names = list(domain_labels)
+    coordinate_vectors = [
+        np.asarray(
+            sorted({float(row[name]) for row in chain_summaries[0]}),
+            dtype=float,
+        )
+        for name in coordinate_names
+    ]
+    expected_points = len(coordinate_vectors[0]) * len(coordinate_vectors[1])
+    for rows in chain_summaries:
+        if len(rows) != expected_points:
+            raise ValueError("Surface summary does not contain a complete grid")
+    mesh_1, mesh_2 = np.meshgrid(
+        coordinate_vectors[0], coordinate_vectors[1], indexing="ij"
+    )
+    shape = mesh_1.shape
+
+    figures_directory = Path(figures_directory)
+    figures_directory.mkdir(parents=True, exist_ok=True)
+    chain_colors = plt.get_cmap("tab10")
+    files = []
+    quantity_specs = [
+        (
+            f"kappa{index + 1}_mean",
+            label,
+            f"{figure_prefix}_kappa{index + 1}_surface.png",
+        )
+        for index, label in enumerate(kappa_labels)
+    ]
+    quantity_specs.append((
+        "posterior_predictive_mean",
+        response_label,
+        f"{figure_prefix}_posterior_predictive_surface.png",
+    ))
+    cutout_indices_1 = np.unique(
+        np.linspace(
+            0, len(coordinate_vectors[0]) - 1,
+            min(cutout_planes_per_dimension, len(coordinate_vectors[0])),
+        ).round().astype(int)
+    )
+    cutout_indices_2 = np.unique(
+        np.linspace(
+            0, len(coordinate_vectors[1]) - 1,
+            min(cutout_planes_per_dimension, len(coordinate_vectors[1])),
+        ).round().astype(int)
+    )
+
+    for quantity, z_label, filename in quantity_specs:
+        surfaces = []
+        for rows in chain_summaries:
+            ordered = sorted(
+                rows,
+                key=lambda row: (
+                    float(row[coordinate_names[0]]),
+                    float(row[coordinate_names[1]]),
+                ),
+            )
+            surfaces.append(
+                np.asarray([float(row[quantity]) for row in ordered]).reshape(shape)
+            )
+        pooled = np.mean(surfaces, axis=0)
+        lower_quantity = (
+            "posterior_predictive_std"
+            if quantity == "posterior_predictive_mean"
+            else quantity.replace("_mean", "_std")
+        )
+        pooled_std = None
+        if lower_quantity in chain_summaries[0][0]:
+            pooled_std = np.sqrt(np.maximum(
+                np.mean([
+                    np.asarray([
+                        float(row[lower_quantity]) for row in sorted(
+                            rows,
+                            key=lambda row: (
+                                float(row[coordinate_names[0]]),
+                                float(row[coordinate_names[1]]),
+                            ),
+                        )
+                    ]).reshape(shape) ** 2
+                    + surface**2
+                    for rows, surface in zip(chain_summaries, surfaces)
+                ], axis=0)
+                - pooled**2,
+                0.0,
+            ))
+
+        figure = plt.figure(figsize=(14, 11))
+        layout = figure.add_gridspec(2, 2, height_ratios=(2.0, 1.0))
+        surface_axis = figure.add_subplot(layout[0, :], projection="3d")
+        color_mesh = surface_axis.plot_surface(
+            mesh_1,
+            mesh_2,
+            pooled,
+            cmap="viridis",
+            alpha=0.62,
+            linewidth=0,
+            antialiased=True,
+        )
+        if len(surfaces) > 1:
+            stride = max(1, len(coordinate_vectors[0]) // 10)
+            for chain_index, surface in enumerate(surfaces):
+                surface_axis.plot_wireframe(
+                    mesh_1,
+                    mesh_2,
+                    surface,
+                    rstride=stride,
+                    cstride=stride,
+                    color=chain_colors(chain_index % 10),
+                    linewidth=0.9,
+                    alpha=0.9,
+                    label=f"Chain {chain_index + 1}",
+                )
+        if pooled_std is not None:
+            surface_axis.plot_surface(
+                mesh_1,
+                mesh_2,
+                pooled + 2 * pooled_std,
+                color="gray",
+                alpha=0.10,
+                linewidth=0,
+            )
+            surface_axis.plot_surface(
+                mesh_1,
+                mesh_2,
+                pooled - 2 * pooled_std,
+                color="gray",
+                alpha=0.10,
+                linewidth=0,
+            )
+        if quantity.startswith("kappa"):
+            truth_quantity = (
+                f"true_kappa{quantity[len('kappa'):quantity.index('_mean')]}"
+            )
+            true_surface_label = f"True {_math_label(z_label)}"
+        elif quantity == "posterior_predictive_mean":
+            truth_quantity = "true_posterior_predictive"
+            true_surface_label = "True response surface"
+        else:
+            truth_quantity = None
+            true_surface_label = "True surface"
+        truth_surface = None
+        if truth_quantity and truth_quantity in chain_summaries[0][0]:
+            truth_surface = np.asarray([
+                float(row[truth_quantity])
+                for row in sorted(
+                    chain_summaries[0],
+                    key=lambda row: (
+                        float(row[coordinate_names[0]]),
+                        float(row[coordinate_names[1]]),
+                    ),
+                )
+            ]).reshape(shape)
+            surface_axis.plot_surface(
+                mesh_1,
+                mesh_2,
+                truth_surface,
+                color="magenta",
+                alpha=0.34,
+                linewidth=0,
+                antialiased=True,
+                shade=False,
+            )
+        observations = chain_observations[0]
+        if quantity == "posterior_predictive_mean":
+            observed_rows = [
+                row for row in observations if row.get("observed", "").strip()
+            ]
+            simulation_rows = [
+                row for row in observations if row.get("simulation", "").strip()
+            ]
+            if observed_rows:
+                surface_axis.scatter(
+                    [float(row[coordinate_names[0]]) for row in observed_rows],
+                    [float(row[coordinate_names[1]]) for row in observed_rows],
+                    [float(row["observed"]) for row in observed_rows],
+                    color="black",
+                    marker="o",
+                    s=18,
+                    label="Observed",
+                )
+            if simulation_rows:
+                surface_axis.scatter(
+                    [float(row[coordinate_names[0]]) for row in simulation_rows],
+                    [float(row[coordinate_names[1]]) for row in simulation_rows],
+                    [float(row["simulation"]) for row in simulation_rows],
+                    color="darkorange",
+                    marker="x",
+                    s=18,
+                    label="Simulation",
+                )
+        value_min = min(float(np.min(surface)) for surface in surfaces)
+        value_max = max(float(np.max(surface)) for surface in surfaces)
+        if pooled_std is not None:
+            value_min = min(value_min, float(np.min(pooled - 2 * pooled_std)))
+            value_max = max(value_max, float(np.max(pooled + 2 * pooled_std)))
+        if truth_surface is not None:
+            value_min = min(value_min, float(np.min(truth_surface)))
+            value_max = max(value_max, float(np.max(truth_surface)))
+        padding = max((value_max - value_min) * 0.04, 1e-8)
+        plane_bottom, plane_top = value_min - padding, value_max + padding
+        pane_handles = []
+        if len(surfaces) > 1:
+            pane_handles.extend(
+                Line2D(
+                    [0], [0],
+                    color=chain_colors(chain_index % 10),
+                    linewidth=1.5,
+                    label=f"Chain {chain_index + 1}",
+                )
+                for chain_index in range(len(surfaces))
+            )
+        if quantity == "posterior_predictive_mean":
+            if any(row.get("observed", "").strip() for row in observations):
+                pane_handles.append(Line2D(
+                    [0], [0], color="black", marker="o", linestyle="None",
+                    label="Observed",
+                ))
+            if any(row.get("simulation", "").strip() for row in observations):
+                pane_handles.append(Line2D(
+                    [0], [0], color="darkorange", marker="x",
+                    linestyle="None", label="Simulation",
+                ))
+        if truth_surface is not None:
+            pane_handles.append(Patch(
+                facecolor="magenta",
+                edgecolor="magenta",
+                alpha=0.4,
+                label=true_surface_label,
+            ))
+        for plane_index, cut_index in enumerate(cutout_indices_1):
+            title = _math_subscript(coordinate_names[0], plane_index + 1)
+            pane_color = plt.get_cmap("Blues")(0.55 + 0.12 * plane_index)
+            plane_x = np.full((2, len(coordinate_vectors[1])), coordinate_vectors[0][cut_index])
+            plane_y = np.tile(coordinate_vectors[1], (2, 1))
+            plane_z = np.vstack((
+                np.full(len(coordinate_vectors[1]), plane_bottom),
+                np.full(len(coordinate_vectors[1]), plane_top),
+            ))
+            surface_axis.plot_surface(
+                plane_x,
+                plane_y,
+                plane_z,
+                color=pane_color,
+                alpha=0.13,
+                linewidth=0,
+                shade=False,
+            )
+            surface_axis.plot(
+                mesh_1[cut_index, :],
+                mesh_2[cut_index, :],
+                pooled[cut_index, :],
+                color=pane_color,
+                linewidth=1.8,
+                alpha=1.0,
+            )
+            pane_handles.append(Patch(
+                facecolor=pane_color, edgecolor=pane_color, alpha=0.3,
+                label=title,
+            ))
+        for plane_index, cut_index in enumerate(cutout_indices_2):
+            title = _math_subscript(coordinate_names[1], plane_index + 1)
+            pane_color = plt.get_cmap("Oranges")(0.55 + 0.12 * plane_index)
+            plane_x = np.tile(coordinate_vectors[0], (2, 1))
+            plane_y = np.full((2, len(coordinate_vectors[0])), coordinate_vectors[1][cut_index])
+            plane_z = np.vstack((
+                np.full(len(coordinate_vectors[0]), plane_bottom),
+                np.full(len(coordinate_vectors[0]), plane_top),
+            ))
+            surface_axis.plot_surface(
+                plane_x,
+                plane_y,
+                plane_z,
+                color=pane_color,
+                alpha=0.13,
+                linewidth=0,
+                shade=False,
+            )
+            surface_axis.plot(
+                mesh_1[:, cut_index],
+                mesh_2[:, cut_index],
+                pooled[:, cut_index],
+                color=pane_color,
+                linewidth=1.8,
+                alpha=1.0,
+            )
+            pane_handles.append(Patch(
+                facecolor=pane_color, edgecolor=pane_color, alpha=0.3,
+                label=title,
+            ))
+        coordinate_labels = [_math_label(name) for name in coordinate_names]
+        formatted_z_label = _math_label(z_label)
+        surface_axis.set_xlabel(coordinate_labels[0])
+        surface_axis.set_ylabel(coordinate_labels[1])
+        surface_axis.set_zlabel(formatted_z_label)
+        surface_axis.set_title(f"{formatted_z_label} across the application domain")
+        figure.colorbar(color_mesh, ax=surface_axis, shrink=0.65, pad=0.08)
+        if pane_handles:
+            surface_axis.legend(
+                handles=pane_handles,
+                loc="upper left",
+                title="Surfaces and cut planes",
+            )
+
+        first_slice_axis = figure.add_subplot(layout[1, 0])
+        second_slice_axis = figure.add_subplot(layout[1, 1])
+        for chain_index, surface in enumerate(surfaces):
+            for plane_index, cut_index in enumerate(cutout_indices_1):
+                first_slice_axis.plot(
+                    coordinate_vectors[1],
+                    surface[cut_index, :],
+                    color=plt.get_cmap("Blues")(0.55 + 0.12 * plane_index),
+                    alpha=0.8,
+                    linestyle=["-", "--", ":"][chain_index % 3],
+                    label=_math_subscript(
+                        coordinate_names[0], plane_index + 1
+                    ),
+                )
+            for plane_index, cut_index in enumerate(cutout_indices_2):
+                second_slice_axis.plot(
+                    coordinate_vectors[0],
+                    surface[:, cut_index],
+                    color=plt.get_cmap("Oranges")(0.55 + 0.12 * plane_index),
+                    alpha=0.8,
+                    linestyle=["-", "--", ":"][chain_index % 3],
+                    label=_math_subscript(
+                        coordinate_names[1], plane_index + 1
+                    ),
+                )
+            if chain_index == 0 and truth_surface is not None:
+                for plane_index, cut_index in enumerate(cutout_indices_1):
+                    first_slice_axis.plot(
+                        coordinate_vectors[1],
+                        truth_surface[cut_index, :],
+                        color="magenta",
+                        linestyle=":",
+                        linewidth=1.6,
+                        label=true_surface_label if plane_index == 0 else None,
+                    )
+                for plane_index, cut_index in enumerate(cutout_indices_2):
+                    second_slice_axis.plot(
+                        coordinate_vectors[0],
+                        truth_surface[:, cut_index],
+                        color="magenta",
+                        linestyle=":",
+                        linewidth=1.6,
+                        label=true_surface_label if plane_index == 0 else None,
+                    )
+        first_slice_axis.set_xlabel(coordinate_names[1])
+        first_slice_axis.set_ylabel(formatted_z_label)
+        first_slice_axis.set_title(
+            f"{coordinate_names[1]} slices at {coordinate_names[0]} planes"
+        )
+        first_slice_axis.grid(alpha=0.25)
+        first_slice_axis.legend()
+        second_slice_axis.set_xlabel(coordinate_names[0])
+        second_slice_axis.set_ylabel(formatted_z_label)
+        second_slice_axis.set_title(
+            f"{coordinate_names[0]} slices at {coordinate_names[1]} planes"
+        )
+        second_slice_axis.grid(alpha=0.25)
+        second_slice_axis.legend()
+        figure.suptitle(
+            f"Surface reconstruction: {formatted_z_label} "
+            f"({cutout_planes_per_dimension} cutout planes per dimension)"
+        )
+        figure.tight_layout()
+        destination = figures_directory / filename
+        figure.savefig(destination, dpi=180, bbox_inches="tight")
+        plt.close(figure)
+        files.append(destination)
+    return files
 
 
 def sample_gaussian_prior_field(covariance: np.ndarray) -> np.ndarray:
@@ -625,6 +1341,65 @@ def run_multichain_if_enabled(
     field_plot, trace_plot, predictive_plot = plot_chain_overlays(
         chain_results, figures_root
     )
+    surface_plots = []
+    surface_settings = output.get("multivariate_surface_settings", {})
+    if (
+        framework == "IB"
+        and surface_settings.get("enabled", True)
+        and (chain_results[0] / SURFACE_SUMMARY_FILENAME).is_file()
+    ):
+        with (chain_results[0] / SURFACE_SUMMARY_FILENAME).open(
+            encoding="utf-8", newline=""
+        ) as stream:
+            surface_columns = list(csv.DictReader(stream).fieldnames or [])
+        domain_labels = surface_columns[:2]
+        configured_kappa_labels = config.get("label_settings", {}).get(
+            "kappa_labels", {}
+        )
+        parameter_count = sum(
+            column.startswith("kappa") and column.endswith("_mean")
+            for column in surface_columns
+        )
+        kappa_labels = [
+            configured_kappa_labels.get(
+                f"kappa{index + 1}",
+                configured_kappa_labels.get(
+                    f"kappa_{index + 1}", rf"$\kappa_{{{index + 1}}}$"
+                ),
+            )
+            for index in range(parameter_count)
+        ]
+        observation_labels = config.get("label_settings", {}).get(
+            "observation_labels", {}
+        )
+        response_label = observation_labels.get(
+            "obs1", observation_labels.get("obs_1", "Response")
+        )
+        surface_plots = plot_multivariate_surface_summaries(
+            chain_results,
+            figures_root,
+            domain_labels,
+            kappa_labels,
+            response_label,
+            int(surface_settings.get("cutout_planes_per_dimension", 3)),
+        )
+        if surface_settings.get("individual_chain_plots", True):
+            for chain_index, chain_result in enumerate(chain_results, start=1):
+                chain_name = f"chain_{chain_index:02d}"
+                chain_figure_directory = (
+                    figures_root / "chains" / chain_name
+                )
+                surface_plots.extend(plot_multivariate_surface_summaries(
+                    [chain_result],
+                    chain_figure_directory,
+                    domain_labels,
+                    kappa_labels,
+                    response_label,
+                    int(surface_settings.get(
+                        "cutout_planes_per_dimension", 3
+                    )),
+                    figure_prefix=chain_name,
+                ))
     confounding_plot = None
     if output.get("figure_options", {}).get("kappa_confounding_trace", True):
         confounding_plot = plot_kappa_confounding_chain_overlay(
@@ -641,6 +1416,7 @@ def run_multichain_if_enabled(
             str(field_plot),
             str(trace_plot),
             str(predictive_plot),
+            *[str(path) for path in surface_plots],
             *([str(confounding_plot)] if confounding_plot else []),
         ],
     }
@@ -652,6 +1428,8 @@ def run_multichain_if_enabled(
     print(f"\nSaved multichain field overlay: {field_plot}")
     print(f"Saved multichain trace overlay: {trace_plot}")
     print(f"Saved multichain posterior predictive overlay: {predictive_plot}")
+    for path in surface_plots:
+        print(f"Saved multivariate surface plot: {path}")
     if confounding_plot:
         print(f"Saved multichain kappa confounding overlay: {confounding_plot}")
     return True

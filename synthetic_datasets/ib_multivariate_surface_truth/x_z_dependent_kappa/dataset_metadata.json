@@ -1,0 +1,31 @@
+{
+  "case": "x_z_dependent_kappa",
+  "seed": 2028,
+  "n_observations": 10,
+  "n_simulations": 50,
+  "domain": {
+    "x": [
+      0.0,
+      10.0
+    ],
+    "z": [
+      0.8,
+      1.2
+    ]
+  },
+  "theta_baseline_selected": [
+    3.552713678800501e-17,
+    -4.4408920985006264e-17
+  ],
+  "theta_baseline_true": [
+    0.8,
+    -0.5
+  ],
+  "kappa_formulas": [
+    "kappa1(x,z) = 0.8 + 0.35*sin(2*pi*x/10) + 0.25*sin(2*pi*(z-0.8)/0.4)",
+    "kappa2(x,z) = -0.5 + 0.30*cos(2*pi*x/10) - 0.20*cos(2*pi*(z-0.8)/0.4)"
+  ],
+  "simulator": "eta(x,z,theta) = theta1*(1 + 0.5*sin(2*pi*x/10)) + theta2*z*(1 + 0.3*cos(2*pi*x/10)) + 0.2*x",
+  "noise_fraction_of_clean_observation_sd": 0.01,
+  "noise_sd": 0.0038715979334728273
+}

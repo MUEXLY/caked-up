@@ -5,10 +5,14 @@ from pathlib import Path
 import numpy as np
 
 from frameworks.integrated_delta.multichain import (
+    _math_label,
     compute_kappa_confounding_trace,
+    load_true_response_surface,
+    plot_multivariate_surface_summaries,
     run_multichain_if_enabled,
     sample_prior_fields,
     write_kappa_confounding_trace,
+    write_multivariate_surface_summary,
 )
 
 
@@ -66,6 +70,115 @@ def test_kappa_confounding_trace_matches_projection_formula_and_saves_outputs(
         rows = list(csv.DictReader(stream))
     assert len(rows) == 2
     assert rows[0]["B_2_1"] == str(trace[0, 1, 0])
+
+
+class _SurfaceEmulator:
+    def predict(self, inputs, return_std=False):
+        mean = inputs[:, 0] + 2.0 * inputs[:, 1] + inputs[:, 2] - inputs[:, 3]
+        std = np.full(len(inputs), 0.1)
+        return (mean, std) if return_std else mean
+
+
+def test_multivariate_surface_summaries_write_chain_fields_and_plots(tmp_path):
+    domain = np.array([
+        [0.0, 0.0],
+        [0.0, 1.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.5, 0.5],
+    ])
+    delta_chain = np.zeros((4, 2, len(domain)))
+    delta_chain[:, 0, :] = np.linspace(0.0, 0.3, 4)[:, None]
+    delta_chain[:, 1, :] = np.linspace(-0.2, 0.1, 4)[:, None]
+    delta_physical = delta_chain * np.array([2.0, 3.0])[None, :, None]
+
+    chain_paths = []
+    for chain_index in range(2):
+        chain_results = tmp_path / f"chain_{chain_index + 1}" / "results"
+        chain_results.mkdir(parents=True)
+        shifted_delta = delta_chain + chain_index * 0.05
+        shifted_physical = delta_physical + chain_index * 0.05
+        summary_path, observation_path = write_multivariate_surface_summary(
+            chain_results,
+            domain,
+            domain,
+            np.sum(domain, axis=1),
+            domain,
+            np.sum(domain, axis=1),
+            shifted_delta,
+            shifted_physical,
+            np.full(len(delta_chain), 0.02),
+            np.array([0.2, 0.4]),
+            _SurfaceEmulator(),
+            posterior_start=1,
+            posterior_samples=3,
+            domain_bounds_physical=np.array([[0.0, 0.0], [1.0, 1.0]]),
+            theta_scales=np.array([2.0, 3.0]),
+            response_offset=10.0,
+            response_scale=2.0,
+            domain_labels=["x", "z"],
+            grid_points_per_dimension=5,
+            true_kappa_fields=np.vstack((
+                np.full(25, 0.1),
+                np.full(25, -0.2),
+            )),
+            true_posterior_predictive=np.full(25, 7.5),
+        )
+        assert summary_path.is_file()
+        assert observation_path.is_file()
+        with summary_path.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 25
+        assert np.isclose(float(rows[0]["x"]), 0.0)
+        assert np.isclose(float(rows[0]["z"]), 0.0)
+        assert all(
+            np.isfinite(float(row["posterior_predictive_mean"]))
+            for row in rows
+        )
+        assert np.isclose(float(rows[0]["posterior_predictive_mean"]), 10.0)
+        assert np.isclose(
+            float(rows[0]["posterior_predictive_std"]), np.sqrt(0.12)
+        )
+        assert np.isclose(
+            float(rows[0]["kappa1_mean"]), 0.4 + chain_index * 0.05
+        )
+        assert np.isclose(float(rows[0]["true_kappa1"]), 0.1)
+        assert np.isclose(
+            float(rows[0]["true_posterior_predictive"]), 7.5
+        )
+        chain_paths.append(chain_results)
+
+    figures = plot_multivariate_surface_summaries(
+        chain_paths,
+        tmp_path / "figures",
+        ["x", "z"],
+        [r"$\kappa_1$", r"$\kappa_2$"],
+        "Response",
+        cutout_planes_per_dimension=3,
+    )
+    assert [path.name for path in figures] == [
+        "multichain_kappa1_surface.png",
+        "multichain_kappa2_surface.png",
+        "multichain_posterior_predictive_surface.png",
+    ]
+    assert all(path.is_file() and path.stat().st_size > 0 for path in figures)
+    individual_figures = plot_multivariate_surface_summaries(
+        [chain_paths[0]],
+        tmp_path / "chain_01_figures",
+        ["x", "z"],
+        [r"\kappa_1", r"\kappa_2"],
+        "Response",
+        cutout_planes_per_dimension=3,
+        figure_prefix="chain_01",
+    )
+    assert [path.name for path in individual_figures] == [
+        "chain_01_kappa1_surface.png",
+        "chain_01_kappa2_surface.png",
+        "chain_01_posterior_predictive_surface.png",
+    ]
+    assert all(path.is_file() and path.stat().st_size > 0 for path in individual_figures)
+    assert _math_label(r"\kappa_1") == r"$\kappa_1$"
+    assert _math_label(r"$\kappa_1$") == r"$\kappa_1$"
 
 
 def test_multichain_runner_writes_chain_overlays_and_manifest(tmp_path):
