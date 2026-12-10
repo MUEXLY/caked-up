@@ -399,6 +399,14 @@ def main(config_path="config.json"):
 
     x_obs = observation_normalized[[col for col in observation_normalized.columns if col.startswith('x_')]].values
     y_obs = observation_normalized[[col for col in observation_normalized.columns if col.startswith('xi_')]].values.flatten()
+    response_columns = [
+        column for column in model_data.columns if column.startswith("y_")
+    ]
+    if not response_columns:
+        raise ValueError("At least one simulator response column is required")
+    response_scale = float(model_data[response_columns[0]].std())
+    if not np.isfinite(response_scale) or response_scale <= 0:
+        raise ValueError("Simulator response scale must be finite and positive")
 
     dtheta = theta_sim.shape[1]
     No = len(x_obs)
@@ -680,8 +688,13 @@ def main(config_path="config.json"):
             f"state; correction norm={np.linalg.norm(delta):.4g}."
         )
 
-    # Initial noise variance
-    sigma2 = 0.02**2
+    # Noise prior values are specified in physical response units by default.
+    noise_prior_units = calibration_settings.get("sigma2_prior_units", "physical")
+    if noise_prior_units not in {"physical", "normalized"}:
+        raise ValueError("sigma2_prior_units must be 'physical' or 'normalized'")
+    noise_scale = response_scale if noise_prior_units == "physical" else 1.0
+    sigma2_prior_sd = float(calibration_settings.get("sigma2_prior_val", 0.02))
+    sigma2 = (sigma2_prior_sd / noise_scale) ** 2
 
     Nmcmc = int(calibration_settings["N_mcmc"])
     burnin = int(calibration_settings["burn_in"])
@@ -700,8 +713,11 @@ def main(config_path="config.json"):
         for prior in kappa_hyperpriors
     ]
 
-    a_sigma = 2.0
-    b_sigma = 0.5
+    sigma2_prior = calibration_settings.get(
+        "sigma2_prior_vals", {"a": 2.0, "b": 0.5}
+    )
+    a_sigma = float(sigma2_prior["a"])
+    b_sigma = float(sigma2_prior["b"]) / noise_scale**2
 
 
     # Storage
@@ -949,6 +965,9 @@ def main(config_path="config.json"):
             model=sensitivity_split_model,
             n_mcmc=Nmcmc,
             burn_in=burnin,
+            sigma2_initial=sigma2,
+            sigma2_prior_a=a_sigma,
+            sigma2_prior_b=b_sigma,
             adapt_interval=adapt_interval,
             physical_constraints=directional_constraints,
             progress_interval=kappa_orthogonalization["progress_interval"],
@@ -1632,6 +1651,9 @@ def main(config_path="config.json"):
                 and not sensitivity_split_enabled
             ),
             pinv_rcond=kappa_orthogonalization["pinv_rcond"],
+            sigma2_initial=sigma2,
+            sigma2_prior_a=a_sigma,
+            sigma2_prior_b=b_sigma,
         )
         full_scale = np.ptp(y_obs_phys)
         full_scale = full_scale if full_scale > 0 else 1.0
@@ -1723,6 +1745,9 @@ def main(config_path="config.json"):
                 and not sensitivity_split_enabled
             ),
             pinv_rcond=kappa_orthogonalization["pinv_rcond"],
+            sigma2_initial=sigma2,
+            sigma2_prior_a=a_sigma,
+            sigma2_prior_b=b_sigma,
         )
         plot_kappa_hyperprior_sensitivity(
             hyperprior_metrics,
@@ -2160,6 +2185,24 @@ def main(config_path="config.json"):
             hyperparameter_fields=split_hyperparameter_fields,
             acceptance_labels=split_acceptance_labels,
             step_size_labels=split_step_size_labels,
+        )
+
+    if figure_options.get("noise_update_diagnostic", True):
+        plot_ib_noise_update_diagnostic(
+            sigma2_chain=sigma2_chain,
+            delta_chain=delta_chain,
+            x_obs=x_obs,
+            y_obs=y_obs,
+            theta=theta_fixed,
+            gp_eta=gp_eta,
+            eta_predict_fn=eta_predict,
+            burn_in=burnin,
+            figures_directory=figures_directory,
+            filename=figure_options.get(
+                "noise_update_diagnostic_filename",
+                "noise_update_diagnostic.png",
+            ),
+            parameter_labels=kappa_labels,
         )
 
     if figure_options['acceptance_trajectory']:

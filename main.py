@@ -823,8 +823,14 @@ def main():
     # # var_delta = 0.05 * np.ones(dtheta)
     # var_kappa = calibration_settings['kappa_prior_vals']['var'] * np.ones(dtheta) # start with smaller variance to encourage more conservative initial discrepancy fields, which can help stabilize early sampling
 
-    # Initial noise variance
-    sigma2 = calibration_settings['sigma2_prior_val']**2
+    # Noise-prior scales are specified in physical response units by default.
+    # Since y is standardized by y_std, variance quantities divide by y_std^2.
+    noise_prior_units = calibration_settings.get("sigma2_prior_units", "physical")
+    if noise_prior_units not in {"physical", "normalized"}:
+        raise ValueError("sigma2_prior_units must be 'physical' or 'normalized'")
+    noise_scale = y_std if noise_prior_units == "physical" else 1.0
+    sigma2_prior_sd = float(calibration_settings["sigma2_prior_val"])
+    sigma2 = (sigma2_prior_sd / noise_scale) ** 2
 
 
     # ============================================================
@@ -852,8 +858,8 @@ def main():
 
     mh_scales = {"log_ell_kappa": 0.1, "log_var_kappa": 0.1}
 
-    a_sigma = calibration_settings['sigma2_prior_vals']['a']
-    b_sigma = calibration_settings['sigma2_prior_vals']['b']
+    a_sigma = float(calibration_settings['sigma2_prior_vals']['a'])
+    b_sigma = float(calibration_settings['sigma2_prior_vals']['b']) / noise_scale**2
 
     # Storage
     kappa_theta_chain = np.zeros((Nmcmc, dtheta, No))

@@ -68,6 +68,7 @@
         },
 
         "sigma2_prior_val": 0.002,
+        "sigma2_prior_units": "physical",
 
         "sigma2_prior_vals": {
             "a": 2.0,

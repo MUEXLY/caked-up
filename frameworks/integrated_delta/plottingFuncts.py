@@ -1879,3 +1879,110 @@ def plot_delta_jump_sizes(delta_chain, figures_directory=None):
     plt.savefig(plt_path, dpi=150)
     print(f"Saved delta jump size figure to {plt_path}")
     plt.close()
+
+
+def plot_ib_noise_update_diagnostic(
+    sigma2_chain,
+    delta_chain,
+    x_obs,
+    y_obs,
+    theta,
+    gp_eta,
+    eta_predict_fn,
+    burn_in,
+    figures_directory,
+    filename="noise_update_diagnostic.png",
+    max_residual_draws=400,
+    parameter_labels=None,
+):
+    """Plot residual-noise draws against fitted residual and kappa scales.
+
+    Residual diagnostics are evaluated on at most ``max_residual_draws`` evenly
+    spaced iterations to limit repeated emulator predictions for long chains.
+    """
+    sigma2_chain = np.asarray(sigma2_chain, dtype=float)
+    delta_chain = np.asarray(delta_chain, dtype=float)
+    x_obs = np.asarray(x_obs, dtype=float)
+    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    theta = np.asarray(theta, dtype=float).reshape(-1)
+    if sigma2_chain.ndim != 1 or delta_chain.ndim != 3:
+        raise ValueError("sigma2_chain and delta_chain have invalid dimensions")
+    if delta_chain.shape[0] != len(sigma2_chain):
+        raise ValueError("sigma2_chain and delta_chain must have equal lengths")
+    if delta_chain.shape[1] != len(theta) or delta_chain.shape[2] != len(y_obs):
+        raise ValueError("theta, observations, and kappa fields must align")
+    if x_obs.shape[0] != len(y_obs):
+        raise ValueError("x_obs and y_obs must have equal lengths")
+    if np.any(~np.isfinite(sigma2_chain)) or np.any(sigma2_chain <= 0):
+        raise ValueError("sigma2_chain must contain finite positive values")
+    burn_in = int(burn_in)
+    if burn_in < 0 or burn_in >= len(sigma2_chain):
+        raise ValueError("burn_in must be within the saved chain")
+
+    n_iterations, n_parameters, _ = delta_chain.shape
+    draw_indices = np.unique(np.linspace(
+        burn_in, n_iterations - 1,
+        min(max(int(max_residual_draws), 1), n_iterations - burn_in),
+        dtype=int,
+    ))
+    residual_rms = np.empty(len(draw_indices))
+    emulator_sd_rms = np.empty(len(draw_indices))
+    for draw_position, iteration in enumerate(draw_indices):
+        residuals = np.empty(len(y_obs))
+        emulator_variances = np.empty(len(y_obs))
+        for observation_index in range(len(y_obs)):
+            mean, variance = eta_predict_fn(
+                x_obs[observation_index],
+                theta + delta_chain[iteration, :, observation_index],
+                gp_eta,
+            )
+            residuals[observation_index] = y_obs[observation_index] - float(mean)
+            emulator_variances[observation_index] = max(float(variance), 0.0)
+        residual_rms[draw_position] = np.sqrt(np.mean(residuals**2))
+        emulator_sd_rms[draw_position] = np.sqrt(np.mean(emulator_variances))
+
+    iterations = np.arange(n_iterations)
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+    axes[0].plot(iterations, np.sqrt(sigma2_chain), color="tab:red", lw=0.9,
+                 alpha=0.8, label=r"noise SD $\sqrt{\sigma^2}$")
+    axes[0].plot(draw_indices, residual_rms, color="black", lw=1.1,
+                 label="observation residual RMS")
+    axes[0].plot(draw_indices, emulator_sd_rms, color="tab:blue", lw=1.0,
+                 label="emulator predictive SD RMS")
+    axes[0].plot(
+        draw_indices,
+        np.sqrt(sigma2_chain[draw_indices] + emulator_sd_rms**2),
+        color="tab:purple", lw=1.0, ls="--",
+        label="combined noise + emulator SD RMS",
+    )
+    axes[0].set_ylabel("Response scale (normalized units)")
+    axes[0].set_title("Residual-noise update and fitted residual scale")
+    axes[0].legend(ncol=2, fontsize="small")
+    axes[0].grid(True, alpha=0.25)
+
+    labels = (
+        [rf"$\kappa_{{{index + 1}}}$" for index in range(n_parameters)]
+        if parameter_labels is None else list(parameter_labels)
+    )
+    if len(labels) != n_parameters:
+        raise ValueError("parameter_labels must match the kappa field count")
+    for parameter_index, label in enumerate(labels):
+        field_rms = np.sqrt(np.mean(
+            delta_chain[:, parameter_index, :] ** 2, axis=1
+        ))
+        axes[1].plot(
+            iterations, field_rms, lw=0.9,
+            label=f"{_math_label(label)} RMS",
+        )
+    axes[1].set_ylabel("Kappa field RMS (normalized parameter units)")
+    axes[1].set_xlabel("Iteration")
+    axes[1].legend()
+    axes[1].grid(True, alpha=0.25)
+    for ax in axes:
+        ax.axvspan(0, burn_in, color="0.8", alpha=0.35, label="burn-in")
+        ax.axvline(burn_in, color="0.35", ls="--", lw=0.9)
+    plt.tight_layout()
+    path = os.path.join(figures_directory, filename)
+    plt.savefig(path, dpi=160)
+    plt.close(fig)
+    print(f"Saved residual-noise diagnostic figure to {path}")

@@ -261,6 +261,18 @@ predictive response against the observations. Use
 `calibration_prediction_animation_space` to select `"physical"` or
 `"normalized"` units.
 
+### Residual-noise prior units
+
+IB and IBFU standardize simulator and observation responses before fitting.
+The `sigma2_prior_val` initial noise standard deviation and inverse-gamma
+`sigma2_prior_vals.b` are interpreted in physical response units by default;
+the sampler converts both variance quantities using the simulator response
+standard deviation $s_y$. For $y_{norm}=(y_{phys}-\mu_y)/s_y$,
+$\sigma^2_{norm}=\sigma^2_{phys}/s_y^2$, so `a` is unchanged and `b` is
+divided by $s_y^2$. Set `calibration_settings.sigma2_prior_units` to
+`"normalized"` only when the supplied prior values already use standardized
+response units.
+
 ## Independent MCMC chains
 
 Both standalone frameworks use

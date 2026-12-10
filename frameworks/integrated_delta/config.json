@@ -16,6 +16,12 @@
                 "fixed_values": []
             }
         },
+        "sigma2_prior_units": "physical",
+        "sigma2_prior_val": 0.02,
+        "sigma2_prior_vals": {
+            "a": 2.0,
+            "b": 0.5
+        },
         "posterior_predictive_samples": 200,
         "allow_singular_covariance": true,
         "physical_constraints": {
@@ -142,6 +148,8 @@
             "holdout_nrmse_sensitivity": true,
             "mcmc_diagnostics": true,
             "mcmc_diagnostics_filename": "mcmc_diagnostics.png",
+            "noise_update_diagnostic": true,
+            "noise_update_diagnostic_filename": "noise_update_diagnostic.png",
             "acceptance_trajectory": true,
             "step_size_plot": true
         },

@@ -54,6 +54,15 @@ IB observations are normalized using the simulator's domain bounds and output
 mean and standard deviation so the likelihood compares data and emulator
 predictions in the same coordinates.
 
+Residual-noise prior values are specified in physical response units by
+default. If $y_{norm}=(y_{phys}-\mu_y)/s_y$, then
+$\sigma^2_{norm}=\sigma^2_{phys}/s_y^2$. The inverse-gamma shape `a` is
+unchanged, while its scale `b` and the initial noise variance are divided by
+$s_y^2$. Set `calibration_settings.sigma2_prior_units` to `normalized` only when
+the configured prior values are already on the standardized response scale.
+The prior scale is configured by `sigma2_prior_vals` and the initial noise
+standard deviation by `sigma2_prior_val`.
+
 ```json
 "orthogonalization_settings": {
   "kappa": {
@@ -153,6 +162,13 @@ and adaptive proposal step sizes. The burn-in interval is shaded and its end is
 marked on each panel. Set `output_settings.figure_options.mcmc_diagnostics` to
 `false` to disable the combined figure, or configure
 `mcmc_diagnostics_filename` to change its filename.
+IB also writes `noise_update_diagnostic.png` by default. Its upper panel
+compares the residual-noise SD with the observation residual RMS and emulator
+predictive SD (evaluated on a thinned set of posterior draws); the lower panel
+shows the RMS of each kappa field. Read these together to see whether noise
+scale rises while kappa fields remain small or contract. Set
+`output_settings.figure_options.noise_update_diagnostic` to `false` to disable
+it, or set `noise_update_diagnostic_filename` to change the image name.
 Calibration also prints a concise state/acceptance diagnostic every 50
 iterations. Configure `calibration_settings.orthogonalization_settings.kappa.settings.progress_interval`
 to change the interval for both the legacy and sensitivity-split samplers.

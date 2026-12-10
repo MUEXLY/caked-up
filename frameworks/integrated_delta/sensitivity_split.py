@@ -306,6 +306,8 @@ def run_sensitivity_split_sampler(
     n_mcmc,
     burn_in,
     sigma2_initial=0.02**2,
+    sigma2_prior_a=2.0,
+    sigma2_prior_b=0.5,
     adapt_interval=50,
     physical_constraints=None,
     progress_interval=50,
@@ -538,8 +540,8 @@ def run_sensitivity_split_sampler(
             theta,
             current_kappa,
             gp_eta,
-            a=2.0,
-            b=0.5,
+            a=sigma2_prior_a,
+            b=sigma2_prior_b,
             current_sigma2=sigma2,
         )
         sigma2_chain[iteration] = sigma2

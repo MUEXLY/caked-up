@@ -1,7 +1,7 @@
 {
   "calibration_settings": {
     "N_mcmc": 20000,
-    "burn_in": 1000,
+    "burn_in": 10000,
     "multi_chain_settings": {
       "enabled": true,
       "n_chains": 3,
@@ -42,32 +42,32 @@
     "kappa_fields": {
       "kappa1": {
         "rho": {
-          "log_mu": -5.0,
+          "log_mu": -1.0,
           "log_sigma": 1.0
         },
         "sigma": {
-          "log_mu": -0.01,
-          "log_sigma": 5.0
+          "log_mu": -0.1,
+          "log_sigma": 0.5
         },
-        "step_size": 0.2,
+        "step_size": 0.1,
         "hyperparameter_step_sizes": {
-          "log_rho": 0.2,
-          "log_sigma": 0.2
+          "log_rho": 0.1,
+          "log_sigma": 0.1
         }
       },
       "kappa2": {
         "rho": {
-          "log_mu": -5.0,
+          "log_mu": -1.0,
           "log_sigma": 1.0
         },
         "sigma": {
-          "log_mu": -0.01,
-          "log_sigma": 5.0
+          "log_mu": -0.1,
+          "log_sigma": 0.5
         },
-        "step_size": 0.2,
+        "step_size": 0.1,
         "hyperparameter_step_sizes": {
-          "log_rho": 0.2,
-          "log_sigma": 0.2
+          "log_rho": 0.1,
+          "log_sigma": 0.1
         }
       },
       "kappa3": {

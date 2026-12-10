@@ -436,6 +436,9 @@ def run_delta_sampler(
     theta_epsilon=1e-4,
     weighted_kappa_projection=False,
     pinv_rcond=1e-10,
+    sigma2_initial=0.02**2,
+    sigma2_prior_a=2.0,
+    sigma2_prior_b=0.5,
 ):
     """Run the discrepancy sampler for one calibration training subset."""
     x_obs = np.asarray(x_obs, dtype=float)
@@ -460,7 +463,7 @@ def run_delta_sampler(
     var_delta = np.array([
         hyperprior_square_mean(prior["sigma"]) for prior in kappa_hyperpriors
     ])
-    sigma2 = 0.02**2
+    sigma2 = float(sigma2_initial)
     delta_chain = np.zeros((n_mcmc, dtheta, len(x_obs)))
 
     if random_seed is not None:
@@ -591,8 +594,8 @@ def run_delta_sampler(
             theta,
             delta,
             gp_eta,
-            2.0,
-            0.5,
+            sigma2_prior_a,
+            sigma2_prior_b,
             sigma2,
         )
         delta_chain[iteration] = delta
@@ -624,6 +627,9 @@ def kappa_hyperprior_sensitivity(
     theta_epsilon=1e-4,
     weighted_kappa_projection=False,
     pinv_rcond=1e-10,
+    sigma2_initial=0.02**2,
+    sigma2_prior_a=2.0,
+    sigma2_prior_b=0.5,
 ):
     """Quantify posterior sensitivity to each kappa rho/sigma hyperprior.
 
@@ -661,6 +667,9 @@ def kappa_hyperprior_sensitivity(
                         theta_epsilon=theta_epsilon,
                         weighted_kappa_projection=weighted_kappa_projection,
                         pinv_rcond=pinv_rcond,
+                        sigma2_initial=sigma2_initial,
+                        sigma2_prior_a=sigma2_prior_a,
+                        sigma2_prior_b=sigma2_prior_b,
                     )
                     perturbed = copy.deepcopy(priors)
                     perturbed[kappa_index][hyperparameter]["log_mu"] += np.log(factor)
@@ -678,6 +687,9 @@ def kappa_hyperprior_sensitivity(
                         theta_epsilon=theta_epsilon,
                         weighted_kappa_projection=weighted_kappa_projection,
                         pinv_rcond=pinv_rcond,
+                        sigma2_initial=sigma2_initial,
+                        sigma2_prior_a=sigma2_prior_a,
+                        sigma2_prior_b=sigma2_prior_b,
                     )
                     start = min(max(burn_in, 0), n_mcmc - 1)
                     nominal_mean = nominal_chain[start:].mean(axis=0)
@@ -744,6 +756,9 @@ def holdout_sensitivity_refit(
     theta_epsilon=1e-4,
     weighted_kappa_projection=False,
     pinv_rcond=1e-10,
+    sigma2_initial=0.02**2,
+    sigma2_prior_a=2.0,
+    sigma2_prior_b=0.5,
 ):
     """Run true refit-based holdout sensitivity analysis.
 
@@ -801,6 +816,9 @@ def holdout_sensitivity_refit(
                 theta_epsilon=theta_epsilon,
                 weighted_kappa_projection=weighted_kappa_projection,
                 pinv_rcond=pinv_rcond,
+                sigma2_initial=sigma2_initial,
+                sigma2_prior_a=sigma2_prior_a,
+                sigma2_prior_b=sigma2_prior_b,
             )
             start = min(max(burn_in, 0), n_mcmc - 1)
             posterior = chain[start:]

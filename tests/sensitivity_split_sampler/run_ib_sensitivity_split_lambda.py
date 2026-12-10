@@ -31,7 +31,7 @@ DEFAULT_CONFIG = (
 )
 DEFAULT_OUTPUT_DIR = (
     REPO_ROOT / "results" / "ib_sensitivity_split_lambda"
-    / "diagnostic_tests" / "x_z_thetaSensitivity" / "surface_test_flexiblePrior3"
+    / "diagnostic_tests" / "x_z_thetaSensitivity" / "surface_test_flexiblePrior_scaledNoise"
 )
 IB_MAIN = REPO_ROOT / "frameworks" / "integrated_delta" / "main.py"
 DISABLED_VALIDATIONS = (
@@ -1501,7 +1501,7 @@ def main() -> None:
         "--lambdas",
         type=_parse_lambda,
         nargs="+",
-        default=[None, 1, 10, 100, 1000],
+        default=[None, 1, 10, 100],
         metavar="LAMBDA",
         help=(
             "Positive split-prior lambda values, or 'none' for the legacy "
