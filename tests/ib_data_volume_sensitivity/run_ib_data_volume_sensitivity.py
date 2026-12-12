@@ -21,8 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "sensitivity_split_sampler"))
 
-import generate_ib_kappa_confounding_benchmark as confounding
-import generate_ib_kappa_zero_b_drifting as zero_b
+import generate_ib_multivariate_surface_benchmark as surface_benchmark
 from run_ib_sensitivity_split_lambda import (
     DEFAULT_UNORTHOGONALIZED,
     UNORTHOGONALIZED,
@@ -36,22 +35,19 @@ from synthetic_problem_generator import _write_table, latin_hypercube
 
 SAMPLE_SIZES = ((10, 50), (20, 65), (35, 80), (50, 100))
 DATASET_SOURCES = {
-    "strongly_confounded": (
-        ROOT / "synthetic_datasets" / "ib_kappa_confounding_benchmark"
-        / "strongly_confounded"
-    ),
-    "orthogonal_control": (
-        ROOT / "synthetic_datasets" / "ib_kappa_confounding_benchmark"
-        / "orthogonal_control"
-    ),
-    "drifting_zero_offdiagonal_b": (
-        ROOT / "synthetic_datasets" / "ib_kappa_zero_b_drifting"
-        / "drifting_zero_offdiagonal_b"
+    "x_z_dependent_kappa": (
+        ROOT / "synthetic_datasets" / "ib_multivariate_surface_truth"
+        / "x_z_dependent_kappa"
     ),
 }
-DEFAULT_DATA_DIR = ROOT / "synthetic_datasets" / "ib_data_volume_sensitivity"
-DEFAULT_OUTPUT_DIR = ROOT / "results" / "ib_data_volume_sensitivity"
-DEFAULT_LAMBDAS = (None, 1.0, 10.0, 100.0, 1000.0)
+DEFAULT_DATA_DIR = (
+    ROOT / "synthetic_datasets" / "ib_data_volume_sensitivity"
+    / "x_z_dependent_kappa"
+)
+DEFAULT_OUTPUT_DIR = (
+    ROOT / "results" / "ib_data_volume_sensitivity" / "x_z_dependent_kappa"
+)
+DEFAULT_LAMBDAS = (10.0,)
 FIELD_PARAMETERS = (("kappa1", "theta1"), ("kappa2", "theta2"))
 
 
@@ -179,23 +175,21 @@ def _make_extension_design(
     source: dict, seed: int
 ) -> tuple[np.ndarray, np.ndarray]:
     metadata = source["metadata"]
-    design_key = source["source_dir"].parent.name
+    design_key = source["source_dir"].name
     rng = np.random.default_rng(_stable_seed(seed, design_key))
     design = latin_hypercube(500, 4, rng)
     x_bounds = np.asarray(metadata["domain"]["x"], dtype=float)
-    z_levels = np.asarray(metadata["domain"]["z_levels"], dtype=float)
-    theta_bounds = np.asarray(
-        metadata.get("theta_simulation_bounds", confounding.THETA_BOUNDS),
-        dtype=float,
-    )
+    z_bounds = np.asarray(metadata["domain"]["z"], dtype=float)
+    z_levels = np.unique(source["obs_domain"][:, 1])
+    theta_bounds = np.asarray(surface_benchmark.THETA_BOUNDS, dtype=float)
     sim_candidates = np.column_stack((
         x_bounds[0] + np.ptp(x_bounds) * design[:, 0],
-        z_levels[0] + np.ptp(z_levels) * design[:, 1],
+        z_bounds[0] + np.ptp(z_bounds) * design[:, 1],
         theta_bounds[0] + np.ptp(theta_bounds) * design[:, 2],
         theta_bounds[0] + np.ptp(theta_bounds) * design[:, 3],
     ))
-    sim_lower = np.array([x_bounds[0], z_levels[0], *([theta_bounds[0]] * 2)])
-    sim_upper = np.array([x_bounds[1], z_levels[-1], *([theta_bounds[1]] * 2)])
+    sim_lower = np.array([x_bounds[0], z_bounds[0], *([theta_bounds[0]] * 2)])
+    sim_upper = np.array([x_bounds[1], z_bounds[1], *([theta_bounds[1]] * 2)])
     extra_sim = _farthest_additions(
         np.column_stack((source["sim_domain"], source["sim_theta"])),
         sim_candidates,
@@ -220,8 +214,8 @@ def _make_extension_design(
         source["obs_domain"],
         obs_candidates,
         40,
-        np.array([x_bounds[0], z_levels[0]]),
-        np.array([x_bounds[1], z_levels[-1]]),
+        np.array([x_bounds[0], z_bounds[0]]),
+        np.array([x_bounds[1], z_bounds[1]]),
         unique_first_column=True,
     )
     return extra_obs, extra_sim
@@ -230,12 +224,8 @@ def _make_extension_design(
 def _case_kappa(
     case_name: str, domain: np.ndarray, metadata: dict
 ) -> np.ndarray:
-    if case_name == "drifting_zero_offdiagonal_b":
-        formula = metadata["kappa_formula"]
-        return zero_b.kappa_truth(
-            domain, (float(formula["alpha"]), float(formula["beta"]))
-        )
-    return confounding.kappa_truth(case_name, domain)
+    del case_name, metadata
+    return surface_benchmark.kappa_truth(domain)
 
 
 def _case_config(
@@ -246,23 +236,29 @@ def _case_config(
     seed: int,
     metadata: dict,
 ) -> None:
-    if case_name == "drifting_zero_offdiagonal_b":
-        formula = metadata["kappa_formula"]
-        fields = zero_b._case_fields(
-            float(formula["alpha"]), float(formula["beta"])
-        )
-        zero_b._write_config(
-            destination, case_dir, theta_baseline, fields, seed
-        )
-    else:
-        confounding._write_config(
-            destination, case_dir, case_name, theta_baseline, seed
-        )
-    with destination.open(encoding="utf-8") as stream:
-        config = json.load(stream)
-    calibration = config["calibration_settings"]
-    calibration["random_seed"] = int(seed)
-    calibration.setdefault("multi_chain_settings", {})["random_seed"] = int(seed)
+    del case_name, metadata
+    config = _read_json(DATASET_SOURCES["x_z_dependent_kappa"] / "config.json")
+    input_settings = config["input_settings"]
+    input_settings["input_delimiter"] = ","
+    input_settings["input_model_path"] = str((case_dir / "modelData").resolve()) + "/"
+    input_settings["input_observations_path"] = str(
+        (case_dir / "observationData").resolve()
+    ) + "/"
+    config["cross_validation_settings"]["true_response_surface_path"] = str(
+        (case_dir / "known_response_surface.csv").resolve()
+    )
+    config["calibration_settings"]["random_seed"] = int(seed)
+    config["calibration_settings"].setdefault("theta_settings", {})[
+        "theta_initialization"
+    ] = "fixed"
+    config["calibration_settings"]["theta_settings"]["fixed_settings"] = {
+        "use_mean": False,
+        "fixed_values": np.asarray(theta_baseline, dtype=float).tolist(),
+    }
+    config["calibration_settings"].setdefault(
+        "multi_chain_settings", {}
+    )["random_seed"] = int(seed)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("w", encoding="utf-8") as stream:
         json.dump(config, stream, indent=2)
         stream.write("\n")
@@ -271,7 +267,11 @@ def _case_config(
 def _off_diagonal_b(
     domain: np.ndarray, kappa: np.ndarray
 ) -> tuple[float, float]:
-    jacobian = confounding.jacobian_sensitivities(domain)
+    x, z = np.asarray(domain, dtype=float).T
+    jacobian = np.column_stack((
+        1.0 + 0.5 * np.sin(2.0 * np.pi * x / 10.0),
+        z * (1.0 + 0.3 * np.cos(2.0 * np.pi * x / 10.0)),
+    ))
     inverse = np.linalg.pinv(jacobian)
     b = np.column_stack([
         inverse @ (jacobian[:, parameter] * kappa[:, parameter])
@@ -333,11 +333,7 @@ def prepare_study_data(
         extra_obs, extra_sim = _make_extension_design(source, seed)
         sim_domain = np.vstack((source["sim_domain"], extra_sim[:, :2]))
         sim_theta = np.vstack((source["sim_theta"], extra_sim[:, 2:]))
-        sim_response_fn = (
-            zero_b.simulator_response
-            if case_name == "drifting_zero_offdiagonal_b"
-            else confounding.simulator_response
-        )
+        sim_response_fn = surface_benchmark.simulator_response
         sim_response = np.concatenate((
             source["sim_response"],
             sim_response_fn(extra_sim[:, :2], extra_sim[:, 2:]),
@@ -345,8 +341,7 @@ def prepare_study_data(
         obs_domain = np.vstack((source["obs_domain"], extra_obs))
         theta_baseline = np.asarray(
             metadata.get(
-                "theta_baseline",
-                metadata.get("theta_baseline_selected"),
+                "theta_baseline_selected",
             ),
             dtype=float,
         )
@@ -376,6 +371,10 @@ def prepare_study_data(
             case_dir = case_dir_root / f"nobs_{n_observations}_nsim_{n_simulations}"
             model_dir = case_dir / "modelData"
             observation_dir = case_dir / "observationData"
+            case_dir.mkdir(parents=True, exist_ok=True)
+            (case_dir / "known_response_surface.csv").write_bytes(
+                (source["source_dir"] / "known_response_surface.csv").read_bytes()
+            )
             _write_table(
                 model_dir / "appDomain.txt",
                 ["x", "z"],
@@ -450,30 +449,11 @@ def prepare_study_data(
                     "B21": b21,
                     "B12": b12,
                 },
-                "zero_b_coefficients": (
-                    {
-                        "alpha": metadata["kappa_formula"]["alpha"],
-                        "beta": metadata["kappa_formula"]["beta"],
-                    }
-                    if case_name == "drifting_zero_offdiagonal_b"
-                    else None
-                ),
+                "kappa_formulas": metadata["kappa_formulas"],
                 "interpretation": (
-                    "Strongly confounded kappa is observationally "
-                    "non-identifiable from a constant theta shift; field "
-                    "RMSE is descriptive and is not an achievable recovery "
-                    "target under every method."
-                    if case_name == "strongly_confounded"
-                    else (
-                        "The truth and its coefficients are held fixed at "
-                        "their original 10/50 values. B is zero on the "
-                        "original 10-point grid; its value on larger nested "
-                        "grids is reported because the finite-design "
-                        "projection changes with the observations."
-                        if case_name == "drifting_zero_offdiagonal_b"
-                        else "The constant orthogonal-control truth is fixed "
-                        "across all nested sample sizes."
-                    )
+                    "The x-z dependent kappa truth, theta baseline, and "
+                    "simulator design prefix are fixed across nested sizes. "
+                    "Only added observations and simulator runs increase."
                 ),
             }
             with (case_dir / "dataset_metadata.json").open(
@@ -660,8 +640,6 @@ def _write_recovery_plot(rows: list[dict], destination: Path) -> None:
                 label=labels[method],
             )
         title = dataset.replace("_", " ")
-        if dataset == "strongly_confounded":
-            title += " (non-identifiable field truth)"
         axis.set_title(title)
         axis.set_ylabel("Combined kappa RMSE")
         axis.grid(alpha=0.25)
@@ -726,14 +704,17 @@ def _parse_args() -> argparse.Namespace:
         "--datasets",
         nargs="+",
         choices=tuple(DATASET_SOURCES),
-        default=list(DATASET_SOURCES),
+        default=["x_z_dependent_kappa"],
     )
     parser.add_argument(
         "--lambdas",
         nargs="+",
         type=_parse_lambda,
         default=list(DEFAULT_LAMBDAS),
-        help="Split-prior lambda values; use 'none' for legacy weighted orthogonality.",
+        help=(
+            "Split-prior lambda values (default: 10); use 'none' for legacy "
+            "weighted orthogonality. Reference configs are also generated."
+        ),
     )
     parser.add_argument("--projection-strength", type=float, default=1.0)
     parser.add_argument("--n-mcmc", type=int)

@@ -4,6 +4,8 @@ This document describes the **standalone integrated Bayesian (IB) framework** in
 
 The function pointers below refer to the current source and are intended to be used with editor “go to definition.” Main entry points are [`main.py`](../../frameworks/integrated_delta/main.py), [`functs.py`](../../frameworks/integrated_delta/functs.py), [`sensitivity_split.py`](../../frameworks/integrated_delta/sensitivity_split.py), [`physical_constraints.py`](../../frameworks/integrated_delta/physical_constraints.py), and [`multichain.py`](../../frameworks/integrated_delta/multichain.py).
 
+For prior parameter units, normalization, post-prescription transformations, and practical elicitation guidance, see [`hyperpriors.md`](hyperpriors.md).
+
 ## 1. Model and coordinates
 
 Let \(x_i\in\mathbb R^{d_x}\) be application-domain inputs, \(y_i\) the observed response, and \(\theta^0\in\mathbb R^p\) the fixed baseline calibration parameter. The calibrated parameter at observation \(i\) is
@@ -157,7 +159,7 @@ where \(c\in\mathbb R^2\) is a constant shift, and \(m,n\in\mathbb R^n\) are sca
 
 ### Constructed Gaussian prior
 
-Configured per-parameter hyperpriors are summarized into shared fixed quantities. Let \(\bar\rho_k=\mathbb E[\rho_k]\) and \(\bar\sigma_k=\mathbb E[\sigma_k]\) under the configured lognormal hyperprior (the code's helper uses \(\exp(\texttt{log\_mu}+\texttt{log\_sigma}^2/2)\)). Then
+Configured per-parameter hyperpriors initialize shared quantities. Let \(\bar\rho_k=\mathbb E[\rho_k]\) and \(\bar\sigma_k=\mathbb E[\sigma_k]\) under the configured lognormal hyperprior (the code's helper uses \(\exp(\texttt{log\_mu}+\texttt{log\_sigma}^2/2)\)). The initial values are
 
 \[
 \ell=\sqrt{\bar\rho_1\bar\rho_2},\qquad
@@ -179,7 +181,7 @@ independently. Equivalently,
 \Sigma_{raw}=s^2CC^\mathsf T+s^2RKR^\mathsf T+\tau^2QKQ^\mathsf T.
 \]
 
-Thus `lambda` downweights the unseen sensitivity-orthogonal field relative to the seen field: increasing \(\lambda\) shrinks its prior standard deviation as \(1/\sqrt\lambda\). The configured per-parameter hyperpriors are **not** sampled as separate \((\rho_k,\sigma_k)\) hyperparameters in this branch. Their means determine fixed shared \(\ell,s\); `lambda` determines \(\tau\). The result's `hyperparameter_trace` is constant by construction.
+Thus `lambda` downweights the unseen sensitivity-orthogonal field relative to the seen field: increasing \(\lambda\) shrinks its prior standard deviation as \(1/\sqrt\lambda\). The configured per-parameter hyperpriors are **not** sampled as separate \((\rho_k,\sigma_k)\) hyperparameters in this branch. Their means and log-scale spreads construct shared lognormal priors for \(\ell\) and \(s\), and the initial values use the geometric means above. The shared \(\ell\) and \(s\) are then updated by Metropolis steps during MCMC; \(\tau=s/\sqrt\lambda\) follows \(s\). Accordingly, `hyperparameter_trace` is generally not constant. See [`hyperpriors.md`](hyperpriors.md) for normalization, exact prior conversions, and elicitation guidance.
 
 ### Projection and induced covariance
 

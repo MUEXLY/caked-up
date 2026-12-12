@@ -21,10 +21,12 @@ try:  # package import from the combined application
         write_kappa_confounding_trace,
         write_kappa_trace_summary,
         write_multivariate_surface_summary,
+        evaluate_gp_kappa_surface_draw,
         write_posterior_predictive_summary,
     )
     from .sensitivity_split import (
         build_sensitivity_split_model,
+        evaluate_sensitivity_split_surface_draw,
         run_sensitivity_split_sampler,
     )
 except ImportError:  # direct execution by the GUI or HPC scripts
@@ -40,10 +42,12 @@ except ImportError:  # direct execution by the GUI or HPC scripts
         write_kappa_confounding_trace,
         write_kappa_trace_summary,
         write_multivariate_surface_summary,
+        evaluate_gp_kappa_surface_draw,
         write_posterior_predictive_summary,
     )
     from sensitivity_split import (
         build_sensitivity_split_model,
+        evaluate_sensitivity_split_surface_draw,
         run_sensitivity_split_sampler,
     )
 
@@ -722,6 +726,7 @@ def main(config_path="config.json"):
 
     # Storage
     delta_chain = np.zeros((Nmcmc, dtheta, No))
+    delta_z_chain = np.zeros_like(delta_chain)
     sigma2_chain = np.zeros(Nmcmc)
     hyperparameter_trace = np.full((Nmcmc + 1, dtheta, 2), np.nan)
     hyperparameter_trace[0, :, 0] = ell_delta
@@ -760,6 +765,21 @@ def main(config_path="config.json"):
 
     mh_scale_trace = np.empty((Nmcmc + 1, dtheta))
     mh_scale_trace[0] = mh_scale_delta
+    adaptation_gain = float(
+        calibration_settings.get("step_size_adaptation_gain", 0.5)
+    )
+    if not np.isfinite(adaptation_gain) or adaptation_gain <= 0:
+        raise ValueError("step_size_adaptation_gain must be finite and positive")
+    adaptation_batches = 0
+    sensitivity_split_settings = calibration_settings.get(
+        "sensitivity_split_settings", {}
+    )
+    split_adaptation_gain = float(
+        sensitivity_split_settings.get("adaptation_gain", 1.0)
+    )
+    split_initial_state = sensitivity_split_settings.get(
+        "initial_state", "random"
+    )
     kappa_projection_overlap_before = []
     kappa_projection_overlap_after = []
     split_hyperparameter_labels = None
@@ -813,11 +833,12 @@ def main(config_path="config.json"):
             
         # ---- adapt mh_scale_delta during burn-in ----
         if it < burnin and (it + 1) % adapt_interval == 0:
-
-            # acceptance rate over last adapt_interval steps
-            # log-scale update (stable + standard)
-            gamma = 0.05  # adaptation speed
-            recent_accept = accept_delta / (it + 1)
+            adaptation_batches += 1
+            recent_accept = np.array([
+                np.mean(trace[-adapt_interval:])
+                for trace in accept_trace
+            ])
+            gamma = adaptation_gain / np.sqrt(adaptation_batches)
             mh_scale_delta *= np.exp(gamma * (recent_accept - target_accept))
             print(f"[ADAPT] Iter {it+1}: acceptance = {recent_accept}")
             print(f"[ADAPT] Updated field step sizes = {mh_scale_delta}")
@@ -888,6 +909,7 @@ def main(config_path="config.json"):
 
         # ---- store ----
         delta_chain[it] = delta
+        delta_z_chain[it] = delta_z
         sigma2_chain[it] = sigma2
 
         if (
@@ -969,6 +991,8 @@ def main(config_path="config.json"):
             sigma2_prior_a=a_sigma,
             sigma2_prior_b=b_sigma,
             adapt_interval=adapt_interval,
+            adaptation_gain=split_adaptation_gain,
+            initial_state=split_initial_state,
             physical_constraints=directional_constraints,
             progress_interval=kappa_orthogonalization["progress_interval"],
         )
@@ -1150,6 +1174,35 @@ def main(config_path="config.json"):
                     surface_domain,
                     app_labels,
                 )
+
+        if sensitivity_split_enabled:
+            def evaluate_surface_kappa(iteration, grid_normalized):
+                return evaluate_sensitivity_split_surface_draw(
+                    grid_normalized,
+                    c_chain[iteration],
+                    m_chain[iteration],
+                    n_chain[iteration],
+                    hyperparameter_trace[iteration + 1, 0],
+                    sensitivity_split_model,
+                    theta_fixed,
+                    gp_eta,
+                )
+        else:
+            def evaluate_surface_kappa(iteration, grid_normalized):
+                return evaluate_gp_kappa_surface_draw(
+                    x_obs,
+                    grid_normalized,
+                    delta_z_chain[iteration],
+                    hyperparameter_trace[iteration + 1],
+                    W,
+                    (
+                        kappa_confounding_bases
+                        if weighted_kappa_projection_enabled
+                        else None
+                    ),
+                    kappa_orthogonalization["projection_strength"],
+                )
+
         write_multivariate_surface_summary(
             results_directory,
             x_obs_phys,
@@ -1175,6 +1228,7 @@ def main(config_path="config.json"):
             grid_points_per_dimension=grid_points,
             true_kappa_fields=true_kappa_fields,
             true_posterior_predictive=true_posterior_predictive,
+            kappa_surface_evaluator=evaluate_surface_kappa,
         )
 
     if sensitivity_split_enabled:

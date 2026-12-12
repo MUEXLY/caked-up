@@ -66,6 +66,84 @@ def _interpolate_to_surface(
     return interpolated
 
 
+def evaluate_gp_kappa_surface_draw(
+    x_observed: np.ndarray,
+    x_grid: np.ndarray,
+    latent_fields: np.ndarray,
+    hyperparameters: np.ndarray,
+    parameter_basis: np.ndarray,
+    confounding_bases: list[np.ndarray] | None = None,
+    projection_strength: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Condition latent kappa GPs at grid points and map to physical fields.
+
+    Returns normalized field means ``(parameters, grid_points)`` and pointwise
+    cross-parameter covariance ``(grid_points, parameters, parameters)``.
+    """
+    x_observed = np.asarray(x_observed, dtype=float)
+    x_grid = np.asarray(x_grid, dtype=float)
+    latent_fields = np.asarray(latent_fields, dtype=float)
+    hyperparameters = np.asarray(hyperparameters, dtype=float)
+    parameter_basis = np.asarray(parameter_basis, dtype=float)
+    n_parameters, n_observations = latent_fields.shape
+    if x_observed.ndim != 2 or x_grid.ndim != 2:
+        raise ValueError("Observed and grid domains must be two-dimensional")
+    if len(x_observed) != n_observations:
+        raise ValueError("Latent fields must match observed domain locations")
+    if parameter_basis.shape != (n_parameters, n_parameters):
+        raise ValueError("parameter_basis must be square and match fields")
+    if hyperparameters.shape != (n_parameters, 2):
+        raise ValueError("hyperparameters must contain (rho, variance) per field")
+    if confounding_bases is not None and len(confounding_bases) != n_parameters:
+        raise ValueError("One confounding basis is required per latent field")
+
+    means = np.empty((n_parameters, len(x_grid)))
+    conditional_variances = np.empty_like(means)
+    for parameter in range(n_parameters):
+        ell, variance = hyperparameters[parameter]
+        if ell <= 0 or variance <= 0:
+            raise ValueError("Kappa GP length scales and variances must be positive")
+        squared_observed = np.sum(
+            (x_observed[:, None, :] - x_observed[None, :, :]) ** 2, axis=2
+        )
+        squared_cross = np.sum(
+            (x_grid[:, None, :] - x_observed[None, :, :]) ** 2, axis=2
+        )
+        covariance = variance * np.exp(-0.5 * squared_observed / ell**2)
+        covariance += 1e-8 * np.eye(n_observations)
+        cross_covariance = variance * np.exp(-0.5 * squared_cross / ell**2)
+        solved_field = np.linalg.solve(covariance, latent_fields[parameter])
+        mean = cross_covariance @ solved_field
+        solved_cross = np.linalg.solve(covariance, cross_covariance.T)
+        conditional_variance = np.maximum(
+            variance - np.einsum("ij,ji->i", cross_covariance, solved_cross),
+            0.0,
+        )
+        if confounding_bases is not None:
+            basis = np.asarray(confounding_bases[parameter], dtype=float)
+            if basis.shape[0] != n_observations:
+                raise ValueError("Confounding basis row count must match observations")
+            if basis.shape[1] and projection_strength:
+                weighted_basis = covariance @ basis
+                gram_inverse = np.linalg.pinv(basis.T @ weighted_basis)
+                mean -= projection_strength * (
+                    cross_covariance @ basis @ gram_inverse
+                    @ (basis.T @ latent_fields[parameter])
+                )
+        means[parameter] = mean
+        conditional_variances[parameter] = conditional_variance
+
+    mapped_mean = parameter_basis @ means
+    covariance_by_grid = np.empty(
+        (len(x_grid), n_parameters, n_parameters), dtype=float
+    )
+    for point in range(len(x_grid)):
+        covariance_by_grid[point] = parameter_basis @ np.diag(
+            conditional_variances[:, point]
+        ) @ parameter_basis.T
+    return mapped_mean, covariance_by_grid
+
+
 def load_true_response_surface(
     path: str | Path,
     target_domain: np.ndarray,
@@ -122,8 +200,14 @@ def write_multivariate_surface_summary(
     grid_points_per_dimension: int = 40,
     true_kappa_fields: np.ndarray | None = None,
     true_posterior_predictive: np.ndarray | None = None,
+    kappa_surface_evaluator=None,
 ) -> tuple[Path, Path]:
-    """Save chain-specific kappa and predictive summaries on a 2D grid."""
+    """Save chain-specific kappa and predictive summaries on a 2D grid.
+
+    ``kappa_surface_evaluator`` maps an iteration and normalized grid to
+    normalized kappa means and pointwise cross-parameter covariance. It is
+    used to condition the sampled GP fields across the plotting domain.
+    """
     observation_domain_physical = np.asarray(
         observation_domain_physical, dtype=float
     )
@@ -217,6 +301,9 @@ def write_multivariate_surface_summary(
         (len(posterior_indices), n_parameters, len(grid_physical)),
         dtype=float,
     )
+    kappa_conditional_variance_sum = np.zeros(
+        (n_parameters, len(grid_physical)), dtype=float
+    )
     predictive_means = np.empty(
         (len(posterior_indices), len(grid_physical)), dtype=float
     )
@@ -228,22 +315,56 @@ def write_multivariate_surface_summary(
     emulator_inputs[:, :2] = grid_normalized
 
     for draw_index, iteration in enumerate(posterior_indices):
-        for parameter in range(n_parameters):
-            kappa_draws[draw_index, parameter] = _interpolate_to_surface(
-                observation_domain_physical,
-                delta_chain_physical[iteration, parameter],
-                grid_physical,
+        if kappa_surface_evaluator is None:
+            interpolated_delta = np.column_stack([
+                _interpolate_to_surface(
+                    observation_domain_physical,
+                    delta_chain[iteration, parameter],
+                    grid_physical,
+                )
+                for parameter in range(n_parameters)
+            ])
+            normalized_mean = interpolated_delta.T
+        else:
+            normalized_mean, conditional_covariance = kappa_surface_evaluator(
+                int(iteration), grid_normalized
             )
-        interpolated_delta = np.column_stack([
-            _interpolate_to_surface(
-                observation_domain_physical,
-                delta_chain[iteration, parameter],
-                grid_physical,
+            normalized_mean = np.asarray(normalized_mean, dtype=float)
+            conditional_covariance = np.asarray(
+                conditional_covariance, dtype=float
             )
-            for parameter in range(n_parameters)
-        ])
+            if normalized_mean.shape != (n_parameters, len(grid_physical)):
+                raise ValueError("Kappa surface evaluator returned a mean with an invalid shape")
+            if conditional_covariance.shape != (
+                len(grid_physical), n_parameters, n_parameters
+            ):
+                raise ValueError("Kappa surface evaluator returned covariance with an invalid shape")
+            kappa_conditional_variance_sum += np.diagonal(
+                conditional_covariance, axis1=1, axis2=2
+            ).T
+            interpolated_delta = normalized_mean.T
+        kappa_draws[draw_index] = normalized_mean * theta_scales[:, None]
         emulator_inputs[:, 2:] = theta_fixed[None, :] + interpolated_delta
         mean, emulator_std = gp_eta.predict(emulator_inputs, return_std=True)
+        kappa_response_variance = np.zeros(len(grid_physical))
+        if kappa_surface_evaluator is not None:
+            mean = np.asarray(mean, dtype=float).reshape(-1)
+            gradient = np.empty((len(grid_physical), n_parameters))
+            theta_step = 1e-4
+            for parameter in range(n_parameters):
+                shifted_inputs = emulator_inputs.copy()
+                shifted_inputs[:, 2 + parameter] += theta_step
+                shifted_mean = gp_eta.predict(shifted_inputs)
+                gradient[:, parameter] = (
+                    np.asarray(shifted_mean, dtype=float).reshape(-1) - mean
+                ) / theta_step
+            kappa_response_variance = np.einsum(
+                "pi,pij,pj->p",
+                gradient,
+                conditional_covariance,
+                gradient,
+            )
+            kappa_response_variance = np.maximum(kappa_response_variance, 0.0)
         predictive_means[draw_index] = (
             np.asarray(mean, dtype=float).reshape(-1) * response_scale
             + response_offset
@@ -251,10 +372,15 @@ def write_multivariate_surface_summary(
         predictive_variances[draw_index] = (
             np.asarray(emulator_std, dtype=float).reshape(-1) ** 2
             + sigma2_chain[iteration]
+            + kappa_response_variance
         ) * response_scale**2
 
     kappa_mean = kappa_draws.mean(axis=0)
-    kappa_std = kappa_draws.std(axis=0)
+    kappa_std = np.sqrt(
+        kappa_draws.var(axis=0)
+        + (kappa_conditional_variance_sum / len(posterior_indices))
+        * theta_scales[:, None] ** 2
+    )
     predictive_mean = predictive_means.mean(axis=0)
     predictive_variance = np.mean(
         predictive_variances + predictive_means**2, axis=0

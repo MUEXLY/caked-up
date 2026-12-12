@@ -300,38 +300,34 @@ simulation and observation tables, known kappa/observation CSVs, and metadata.
 
 ## IB Data-Volume Kappa-Recovery Study
 
-Run the standalone nested-data comparison with:
+Run the nested-data comparison with:
 
 ```bash
 python tests/ib_data_volume_sensitivity/run_ib_data_volume_sensitivity.py
 ```
 
-The study extends the existing `strongly_confounded`,
-`orthogonal_control`, and `drifting_zero_offdiagonal_b` benchmarks without
-changing their source files. Each size retains the original 10 observations
+The study uses only `synthetic_datasets/ib_multivariate_surface_truth/`'s
+`x_z_dependent_kappa` dataset. Each size retains the original 10 observations
 and 50 simulator runs as its prefix, then adds a deterministic space-filling
-extension. The default pairs are `(N_obs, N_sim) = (10, 50), (20, 65),
-(35, 80), (50, 100)`. The truth, theta baseline, and original observation
-noise remain fixed across sizes. Generated data are stored under
-`synthetic_datasets/ib_data_volume_sensitivity/seed_2028/`; per-method configs,
-chain outputs, logs, recovery metrics, and figures are stored under
-`results/ib_data_volume_sensitivity/seed_2028/`.
+extension. Its default methods include weighted sensitivity projection with
+split-prior `lambda=10` and three reference configurations. The default pairs
+are `(N_obs, N_sim) = (10, 50), (20, 65), (35, 80), (50, 100)`. The truth,
+theta baseline, and original observation noise remain fixed across sizes.
+Generated data are stored under
+`synthetic_datasets/ib_data_volume_sensitivity/x_z_dependent_kappa/seed_2028/`;
+per-method configs, chain outputs, logs, recovery metrics, and figures are
+stored under
+`results/ib_data_volume_sensitivity/x_z_dependent_kappa/seed_2028/`.
 
 The method comparison includes the original-prior no-orthogonality baseline,
-the split-prior \(\lambda=1\) no-projection reference, legacy weighted
-orthogonality (`none`), and the split-prior \(\lambda=1,10,100,1000\) cases.
+the split-prior `lambda=1` no-projection reference, legacy weighted
+orthogonality (`none`), and split-prior `lambda=10` by default. Extra split
+prior values can be requested with `--lambdas`.
 The summary CSV reports per-field and combined posterior-mean RMSE, MAE, bias,
 mean posterior standard deviation, and nominal 95% pointwise coverage. The
 recovery plot compares combined kappa RMSE across data sizes. Observation and
 simulation counts increase together, so the study measures their combined
 effect rather than isolating either source of data.
-
-The strongly-confounded benchmark is not pointwise-identifiable: its kappa
-correction is equivalent to a constant theta shift, so field RMSE is
-descriptive rather than a guaranteed attainable target. The drifting
-zero-\(B\) coefficients and truth are held at their original 10/50 values;
-the realized off-diagonal \(B\) values for each expanded observation design
-are recorded in each generated dataset's metadata.
 
 Use `--prepare-only` to generate the nested data and method configs without
 running MCMC. Override the MCMC length, burn-in, chain count, lambda set, or
@@ -345,27 +341,25 @@ python tests/ib_data_volume_sensitivity/run_ib_data_volume_sensitivity.py \
 ```
 
 Use `--postprocess-only` to regenerate the recovery summary from completed
-results. The default full run launches 84 calibrations using the source
-configs' 20,000 MCMC iterations and three chains each; use `--prepare-only`
-first to inspect the generated matrix. Matching completed results are reused;
+results. The default full run launches 16 calibrations using 20,000 MCMC
+iterations and three chains each; use `--prepare-only` first to inspect the
+generated matrix. Matching completed results are reused;
 if a saved run config differs, use `--overwrite-results` or a new output
 directory. Generated data are reused when their study manifest matches, and
 `--overwrite-data` permits regenerating those data.
 
-For HPC, submit the complete dependency-managed pipeline from the repository
-root:
+For HPC, submit the dependency-managed pipeline from the repository root:
 
 ```bash
 bash tests/ib_data_volume_sensitivity/submit_all.sh [seed [n_mcmc [burn_in [n_chains]]]]
 ```
 
-The submitter schedules one preparation job, then three independent 28-task
-Slurm arrays (one under each case subdirectory), and one post-processing job
-with an `afterok` dependency on all three arrays. Each array task runs one
-data-size/method calibration; the post-processing job runs only after every
-calibration succeeds. Defaults are seed `2028`, 20,000 MCMC iterations, 1,000
-burn-in iterations, and three chains. Array jobs request 16 CPUs and 16 GB;
-adjust the `#SBATCH` resource lines in the case scripts for local cluster
+The submitter schedules preparation, one 16-task Slurm array for the x-z
+dependent dataset, and post-processing after the array succeeds. Each task
+runs one data-size/method calibration. Defaults are seed `2028`, 20,000 MCMC
+iterations, 1,000 burn-in iterations, and three chains. Array jobs request 16
+CPUs and 16 GB; adjust the `#SBATCH` resources in
+`ib_data_volume_sensitivity/x_z_dependent_kappa/run.sbatch` for local cluster
 limits. Slurm logs are saved under
-`tests/ib_data_volume_sensitivity/<case>/logs/`, with preparation and
-post-processing logs under `tests/ib_data_volume_sensitivity/logs/`.
+`tests/ib_data_volume_sensitivity/x_z_dependent_kappa/logs/`, with preparation
+and post-processing logs under `tests/ib_data_volume_sensitivity/logs/`.

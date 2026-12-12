@@ -22,6 +22,11 @@
             "a": 2.0,
             "b": 0.5
         },
+        "step_size_adaptation_gain": 0.5,
+        "sensitivity_split_settings": {
+            "adaptation_gain": 1.0,
+            "initial_state": "random"
+        },
         "posterior_predictive_samples": 200,
         "allow_singular_covariance": true,
         "physical_constraints": {

@@ -18,4 +18,4 @@ fi
 python tests/ib_data_volume_sensitivity/run_ib_data_volume_sensitivity.py \
     --postprocess-only \
     --seed "${IB_STUDY_SEED:-2028}" \
-    --lambdas none 1 10 100 1000
+    --lambdas 10

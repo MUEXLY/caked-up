@@ -31,7 +31,7 @@ DEFAULT_CONFIG = (
 )
 DEFAULT_OUTPUT_DIR = (
     REPO_ROOT / "results" / "ib_sensitivity_split_lambda"
-    / "diagnostic_tests" / "x_z_thetaSensitivity" / "surface_test_flexiblePrior_scaledNoise"
+    / "diagnostic_tests" / "x_z_thetaSensitivity" / "surface_test_flexiblePrior_scaledNoise_v3"
 )
 IB_MAIN = REPO_ROOT / "frameworks" / "integrated_delta" / "main.py"
 DISABLED_VALIDATIONS = (

@@ -21,4 +21,4 @@ python tests/ib_data_volume_sensitivity/run_ib_data_volume_sensitivity.py \
     --n-mcmc "${IB_STUDY_N_MCMC:-20000}" \
     --burn-in "${IB_STUDY_BURN_IN:-1000}" \
     --n-chains "${IB_STUDY_N_CHAINS:-3}" \
-    --lambdas none 1 10 100 1000
+    --lambdas 10

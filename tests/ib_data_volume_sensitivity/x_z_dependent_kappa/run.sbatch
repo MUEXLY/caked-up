@@ -1,8 +1,8 @@
 #!/bin/bash
-#SBATCH --job-name=ib-zero-b-drift
-#SBATCH --array=0-27
-#SBATCH --output=tests/ib_data_volume_sensitivity/drifting_zero_offdiagonal_b/logs/%x_%A_%a.out
-#SBATCH --error=tests/ib_data_volume_sensitivity/drifting_zero_offdiagonal_b/logs/%x_%A_%a.err
+#SBATCH --job-name=ib-xz-volume
+#SBATCH --array=0-15
+#SBATCH --output=tests/ib_data_volume_sensitivity/x_z_dependent_kappa/logs/%x_%A_%a.out
+#SBATCH --error=tests/ib_data_volume_sensitivity/x_z_dependent_kappa/logs/%x_%A_%a.err
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=16G
@@ -18,6 +18,6 @@ fi
 
 python tests/ib_data_volume_sensitivity/run_ib_data_volume_sensitivity.py \
     --run-task "$SLURM_ARRAY_TASK_ID" \
-    --datasets drifting_zero_offdiagonal_b \
+    --datasets x_z_dependent_kappa \
     --seed "${IB_STUDY_SEED:-2028}" \
-    --lambdas none 1 10 100 1000
+    --lambdas 10

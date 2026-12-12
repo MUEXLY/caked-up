@@ -22,32 +22,26 @@ fi
 cd "$PROJECT_ROOT"
 mkdir -p \
     tests/ib_data_volume_sensitivity/logs \
-    tests/ib_data_volume_sensitivity/strongly_confounded/logs \
-    tests/ib_data_volume_sensitivity/orthogonal_control/logs \
-    tests/ib_data_volume_sensitivity/drifting_zero_offdiagonal_b/logs
+    tests/ib_data_volume_sensitivity/x_z_dependent_kappa/logs
 
 EXPORTS="ALL,IB_STUDY_SEED=$SEED,IB_STUDY_N_MCMC=$N_MCMC,IB_STUDY_BURN_IN=$BURN_IN,IB_STUDY_N_CHAINS=$N_CHAINS"
 PREPARE_JOB="$(sbatch --parsable --export="$EXPORTS" \
     tests/ib_data_volume_sensitivity/prepare.sbatch)"
 PREPARE_JOB="${PREPARE_JOB%%;*}"
 
-ARRAY_JOBS=()
-for CASE in strongly_confounded orthogonal_control drifting_zero_offdiagonal_b; do
-    JOB_ID="$(sbatch --parsable \
-        --dependency="afterok:$PREPARE_JOB" \
-        --array=0-27 \
-        --export="$EXPORTS" \
-        "tests/ib_data_volume_sensitivity/$CASE/run.sbatch")"
-    ARRAY_JOBS+=("${JOB_ID%%;*}")
-done
+ARRAY_JOB="$(sbatch --parsable \
+    --dependency="afterok:$PREPARE_JOB" \
+    --array=0-15 \
+    --export="$EXPORTS" \
+    tests/ib_data_volume_sensitivity/x_z_dependent_kappa/run.sbatch)"
+ARRAY_JOB="${ARRAY_JOB%%;*}"
 
-DEPENDENCY="$(IFS=:; echo "${ARRAY_JOBS[*]}")"
 POST_JOB="$(sbatch --parsable \
-    --dependency="afterok:$DEPENDENCY" \
+    --dependency="afterok:$ARRAY_JOB" \
     --export="$EXPORTS" \
     tests/ib_data_volume_sensitivity/postprocess.sbatch)"
 POST_JOB="${POST_JOB%%;*}"
 
 printf 'Preparation job: %s\n' "$PREPARE_JOB"
-printf 'Case array jobs: %s\n' "${ARRAY_JOBS[*]}"
+printf 'x-z dataset array job: %s\n' "$ARRAY_JOB"
 printf 'Post-processing job (after all arrays succeed): %s\n' "$POST_JOB"

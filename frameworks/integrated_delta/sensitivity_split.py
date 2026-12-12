@@ -9,6 +9,7 @@ try:
         gibbs_sigma2,
         hyperprior_mean,
         log_likelihood_embedded,
+        eta_predict,
         rbf_kernel,
     )
     from .physical_constraints import monotonicity_log_penalty
@@ -17,6 +18,7 @@ except ImportError:
         gibbs_sigma2,
         hyperprior_mean,
         log_likelihood_embedded,
+        eta_predict,
         rbf_kernel,
     )
     from physical_constraints import monotonicity_log_penalty
@@ -297,6 +299,128 @@ def decompose_sensitivity_split_state(state, model):
     return components
 
 
+def evaluate_sensitivity_split_surface_draw(
+    x_grid,
+    c,
+    m,
+    n,
+    hyperparameters,
+    model,
+    theta,
+    gp_eta,
+):
+    """Condition split GP components on observed states and evaluate on a grid."""
+    x_grid = np.asarray(x_grid, dtype=float)
+    theta = np.asarray(theta, dtype=float)
+    ell, s2, tau2 = np.asarray(hyperparameters, dtype=float)
+    if ell <= 0 or s2 <= 0 or tau2 <= 0:
+        raise ValueError("Split GP hyperparameters must be positive")
+    sensitivities = np.empty((len(x_grid), 2))
+    epsilon = 1e-4
+    for point, x in enumerate(x_grid):
+        base, _ = eta_predict(x, theta, gp_eta)
+        for parameter in range(2):
+            shifted = theta.copy()
+            shifted[parameter] += epsilon
+            perturbed, _ = eta_predict(x, shifted, gp_eta)
+            sensitivities[point, parameter] = (
+                float(np.asarray(perturbed).reshape(-1)[0])
+                - float(np.asarray(base).reshape(-1)[0])
+            ) / epsilon
+    norms = np.linalg.norm(sensitivities, axis=1)
+    r_grid = np.empty_like(sensitivities)
+    nonzero = norms > np.finfo(float).eps
+    r_grid[nonzero] = sensitivities[nonzero] / norms[nonzero, None]
+    if np.any(~nonzero):
+        distances = np.sum(
+            (x_grid[~nonzero, None, :] - model["x_obs"][None, :, :]) ** 2,
+            axis=2,
+        )
+        nearest = np.argmin(distances, axis=1)
+        r_grid[~nonzero] = model["r"][nearest]
+    q_grid = np.column_stack((r_grid[:, 1], -r_grid[:, 0]))
+    r_obs = model["r"]
+    q_obs = model["q"]
+    x_obs = model["x_obs"]
+    n_observations = len(x_obs)
+    d2_obs = np.sum(
+        (x_obs[:, None, :] - x_obs[None, :, :]) ** 2, axis=2
+    )
+    d2_cross = np.sum(
+        (x_grid[:, None, :] - x_obs[None, :, :]) ** 2, axis=2
+    )
+    kernel = np.exp(-0.5 * d2_obs / ell**2) + 1e-8 * np.eye(n_observations)
+    cross_kernel = np.exp(-0.5 * d2_cross / ell**2)
+    solved_cross = np.linalg.solve(kernel, cross_kernel.T)
+    conditional_unit_variance = np.maximum(
+        1.0 - np.einsum("ij,ji->i", cross_kernel, solved_cross), 0.0
+    )
+    m_grid = cross_kernel @ np.linalg.solve(kernel, np.asarray(m, dtype=float))
+    n_grid = cross_kernel @ np.linalg.solve(kernel, np.asarray(n, dtype=float))
+    c = np.asarray(c, dtype=float)
+    raw_grid = np.concatenate((
+        c[0] + r_grid[:, 0] * m_grid + q_grid[:, 0] * n_grid,
+        c[1] + r_grid[:, 1] * m_grid + q_grid[:, 1] * n_grid,
+    ))
+    raw_obs = np.concatenate((
+        c[0] + r_obs[:, 0] * np.asarray(m) + q_obs[:, 0] * np.asarray(n),
+        c[1] + r_obs[:, 1] * np.asarray(m) + q_obs[:, 1] * np.asarray(n),
+    ))
+
+    constant = model["constant_basis"]
+    seen = model["seen_basis"]
+    unseen = model["unseen_basis"]
+    n_grid_points = len(x_grid)
+    cross_covariance = np.zeros(
+        (2 * n_grid_points, 2 * n_observations), dtype=float
+    )
+    for parameter in range(2):
+        for other_parameter in range(2):
+            block = s2 * np.ones((n_grid_points, n_observations)) if parameter == other_parameter else 0.0
+            block = block + s2 * (
+                r_grid[:, parameter, None]
+                * cross_kernel
+                * r_obs[None, :, other_parameter]
+            )
+            block = block + tau2 * (
+                q_grid[:, parameter, None]
+                * cross_kernel
+                * q_obs[None, :, other_parameter]
+            )
+            cross_covariance[
+                parameter * n_grid_points:(parameter + 1) * n_grid_points,
+                other_parameter * n_observations:(other_parameter + 1) * n_observations,
+            ] = block
+
+    prior_covariance = (
+        s2 * constant @ constant.T
+        + s2 * seen @ kernel @ seen.T
+        + tau2 * unseen @ kernel @ unseen.T
+    )
+    constraints = model["constraints"]
+    if constraints.shape[1] and model["projection_strength"]:
+        gram_inverse = np.linalg.pinv(
+            constraints.T @ prior_covariance @ constraints,
+            rcond=model["rcond"],
+        )
+        raw_grid -= model["projection_strength"] * (
+            cross_covariance @ constraints @ gram_inverse
+            @ (constraints.T @ raw_obs)
+        )
+
+    means = raw_grid.reshape(2, n_grid_points)
+    covariance = np.empty((n_grid_points, 2, 2), dtype=float)
+    for point in range(n_grid_points):
+        for parameter in range(2):
+            for other_parameter in range(2):
+                covariance[point, parameter, other_parameter] = (
+                    conditional_unit_variance[point]
+                    * (s2 * r_grid[point, parameter] * r_grid[point, other_parameter]
+                       + tau2 * q_grid[point, parameter] * q_grid[point, other_parameter])
+                )
+    return means, covariance
+
+
 def run_sensitivity_split_sampler(
     x_obs,
     y_obs,
@@ -309,6 +433,8 @@ def run_sensitivity_split_sampler(
     sigma2_prior_a=2.0,
     sigma2_prior_b=0.5,
     adapt_interval=50,
+    adaptation_gain=1.0,
+    initial_state="random",
     physical_constraints=None,
     progress_interval=50,
 ):
@@ -319,6 +445,11 @@ def run_sensitivity_split_sampler(
     n_mcmc = int(n_mcmc)
     burn_in = int(burn_in)
     adapt_interval = max(1, int(adapt_interval))
+    adaptation_gain = float(adaptation_gain)
+    if not np.isfinite(adaptation_gain) or adaptation_gain <= 0:
+        raise ValueError("adaptation_gain must be finite and positive")
+    if initial_state not in {"random", "zero"}:
+        raise ValueError("initial_state must be 'random' or 'zero'")
     progress_interval = int(progress_interval)
     if n_mcmc < 1:
         raise ValueError("n_mcmc must be positive")
@@ -340,11 +471,18 @@ def run_sensitivity_split_sampler(
     step_size_trace[0] = hyper_step_sizes
     acceptance = [[], []]
     accepted_counts = np.zeros(2, dtype=int)
-    state = {
-        "c": np.random.randn(2),
-        "m": np.random.randn(n_observations),
-        "n": np.random.randn(n_observations),
-    }
+    if initial_state == "zero":
+        state = {
+            "c": np.zeros(2),
+            "m": np.zeros(n_observations),
+            "n": np.zeros(n_observations),
+        }
+    else:
+        state = {
+            "c": np.random.randn(2),
+            "m": np.random.randn(n_observations),
+            "n": np.random.randn(n_observations),
+        }
     kappa_chain = np.empty((n_mcmc, 2, n_observations))
     n_hat_chain = np.empty((n_mcmc, n_observations))
     c_chain = np.empty((n_mcmc, 2))
@@ -501,7 +639,7 @@ def run_sensitivity_split_sampler(
         ):
             adaptation_batches += 1
             start = max(0, iteration + 1 - adapt_interval)
-            gain = 0.5 / np.sqrt(adaptation_batches)
+            gain = adaptation_gain / np.sqrt(adaptation_batches)
             for block_index in range(2):
                 recent_acceptance = np.mean(
                     acceptance[block_index][start:iteration + 1]

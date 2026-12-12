@@ -1,5 +1,10 @@
 # Integrated Delta Calibration (IB)
 
+For a catalog of IB plots and result tables, see
+[`docs/ib/outputs.md`](../../docs/ib/outputs.md).
+For kappa ρ/σ hyperprior units and prescription guidance, see
+[`docs/ib/hyperpriors.md`](../../docs/ib/hyperpriors.md).
+
 This directory contains the local predecessor framework copied into the
 CAKED-UP repository so both methods can be selected and run from the same
 application. Its Python sources, config template, plotting utilities, and
@@ -122,6 +127,15 @@ the posterior \( \hat n(x)=q(x)^T(\kappa_\perp(x)-c) \) summary, while
 maximum off-diagonal \(B_{jk}\). The existing `kappa_confounding_trace.csv`
 contains the full \(B_{jk}\) traces.
 
+The split sampler starts its whitened (c,m,n) coordinates randomly by default.
+Set `calibration_settings.sensitivity_split_settings.initial_state` to `zero`
+to initialize all three at zero; use `random` to retain independent standard
+normal starts. During burn-in, the ordinary kappa sampler adapts from the
+acceptance rate in only the most recent `adapt_interval` iterations, with a
+diminishing gain `step_size_adaptation_gain / sqrt(batch_number)`. The split
+sampler also uses recent-interval acceptance and has its own configurable
+`sensitivity_split_settings.adaptation_gain`.
+
 To compare fixed values \(\lambda=1,10,100\) using an IB config:
 
 ```bash
@@ -201,10 +215,19 @@ are rendered with Matplotlib mathtext.
 Chain-specific surface summaries and observed/simulation coordinates are saved
 as `multivariate_surface_posterior_summary.csv` and
 `multivariate_surface_observations.csv` in each chain's results directory.
+Kappa surfaces are now evaluated from the sampled GP representation at the
+surface-grid coordinates, including the configured parameter basis or
+sensitivity-split construction. They no longer use linear interpolation with
+nearest-neighbor fill, which could produce edge plateaus. The posterior
+predictive surface uses the evaluated kappa means and includes a first-order
+contribution from conditional kappa GP uncertainty in its pointwise SD.
 An exact true response surface is overlaid on pooled and individual-chain
 posterior-predictive figures when cross-validation is enabled and
 `cross_validation_settings.true_response_surface_path` points to a CSV with
 the two application-coordinate columns and a `true_response` column.
+
+See [`docs/ib/outputs.md`](../../docs/ib/outputs.md) for the full plot catalog,
+configuration switches, chain array shapes, and CSV/JSON field descriptions.
 
 ### Fixed reference \(\theta_0\)
 

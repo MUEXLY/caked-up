@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "frameworks" / "integrated_delta"))
 
 from frameworks.integrated_delta.functs import build_known_theta_field
 from run_ib_data_volume_sensitivity import (
+    DEFAULT_LAMBDAS,
     DATASET_SOURCES,
     SAMPLE_SIZES,
     _read_columns,
@@ -23,6 +24,7 @@ from run_ib_data_volume_sensitivity import (
     _methods_from_args,
     _pooled_field_summary,
     _recovery_row,
+    _write_method_configs,
     prepare_study_data,
 )
 
@@ -50,9 +52,16 @@ class IBDataVolumeSensitivityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _array_task_selection(28, methods)
 
+        default_methods = _methods_from_args(list(DEFAULT_LAMBDAS))
+        self.assertEqual(DEFAULT_LAMBDAS, (10.0,))
+        self.assertEqual(len(default_methods), 4)
+        self.assertEqual(_array_task_selection(3, default_methods), ((10, 50), 10.0))
+        self.assertEqual(_array_task_selection(4, default_methods), ((20, 65), default_methods[0]))
+
     def test_nested_data_preserves_original_truth_and_10_50_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             data = prepare_study_data(Path(directory) / "study", seed=814)
+            self.assertEqual(list(data), ["x_z_dependent_kappa"])
 
             for case_name, source_dir in DATASET_SOURCES.items():
                 source_obs = _read_columns(
@@ -141,12 +150,36 @@ class IBDataVolumeSensitivityTests(unittest.TestCase):
                     ):
                         reconstructed = build_known_theta_field(
                             "custom", custom, truth_domain, parameter_index
-                        ) - custom["baseline"][parameter_index]
+                        )
                         np.testing.assert_allclose(
                             reconstructed,
                             [float(row[field_name]) for row in generated_truth],
                             atol=1e-12,
                         )
+
+                    theta_settings = config["calibration_settings"]["theta_settings"]
+                    self.assertFalse(theta_settings["fixed_settings"]["use_mean"])
+
+                    if (n_observations, n_simulations) == SAMPLE_SIZES[0]:
+                        methods = _methods_from_args(list(DEFAULT_LAMBDAS))
+                        configs = _write_method_configs(
+                            case_dir / "config.json",
+                            Path(directory) / "configs",
+                            methods,
+                            {"projection_strength": 1.0},
+                            n_chains=3,
+                            seed=814,
+                        )
+                        lambda_config = json.loads(
+                            configs[10.0].read_text(encoding="utf-8")
+                        )
+                        kappa_settings = lambda_config["calibration_settings"][
+                            "orthogonalization_settings"]["kappa"]
+                        self.assertEqual(
+                            kappa_settings["method"],
+                            "weighted_sensitivity_projection",
+                        )
+                        self.assertEqual(kappa_settings["settings"]["lambda"], 10.0)
 
     def test_study_manifest_reuses_matching_design(self):
         with tempfile.TemporaryDirectory() as directory:
