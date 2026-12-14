@@ -1,0 +1,23 @@
+{
+  "source_case": "synthetic_datasets/ib_kappa_zero_b_drifting/drifting_zero_offdiagonal_b",
+  "case": "drifting_zero_offdiagonal_b",
+  "seed": 2028,
+  "n_observations": 20,
+  "n_simulations": 65,
+  "nested_from_original_10_50": true,
+  "fixed_truth_from_source": true,
+  "theta_baseline": [
+    3.552713678800501e-17,
+    5.329070518200751e-17
+  ],
+  "noise_sd": 0.00871409907643835,
+  "off_diagonal_B_for_observation_design": {
+    "B21": -0.912149731371084,
+    "B12": -0.5339329390138424
+  },
+  "zero_b_coefficients": {
+    "alpha": 1.5919794748179463,
+    "beta": 1.4555443090270415
+  },
+  "interpretation": "The truth and its coefficients are held fixed at their original 10/50 values. B is zero on the original 10-point grid; its value on larger nested grids is reported because the finite-design projection changes with the observations."
+}

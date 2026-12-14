@@ -1,0 +1,49 @@
+{
+  "seed": 2025,
+  "n_observations": 10,
+  "n_simulations": 50,
+  "noise_fraction_of_clean_observation_sd": 0.03,
+  "observation_noise_sd": 0.0917293705103553,
+  "simulation_design": "Three-dimensional randomized Latin hypercube over x and two theta parameters; x spans one full 2*pi period and even-sized designs are marginally symmetric.",
+  "domain": {
+    "x": [
+      0.0,
+      6.283185307179586
+    ],
+    "x_periodic": true,
+    "theta1": [
+      -1.0,
+      1.0
+    ],
+    "theta2": [
+      -1.0,
+      1.0
+    ]
+  },
+  "theta_base": [
+    -6.661338147750939e-18,
+    8.881784197001253e-18
+  ],
+  "theta_kappa_centering": "Each trigonometric kappa field is centered by its mean across the generated observation grid.",
+  "kappa_mean_over_observation_grid": [
+    0.0,
+    1.1102230246251566e-17
+  ],
+  "known_theta_offsets": [
+    -6.661338147750939e-18,
+    4.218847493575595e-17
+  ],
+  "known_theta_form": "trig_funct",
+  "known_theta_functions": [
+    "sin",
+    "cos"
+  ],
+  "simulator": "(1 + 0.8*x)*theta1 + g2(x)*theta2 + 0.25*theta1*theta2 + 0.3*sin(2*pi*x)",
+  "theta_contribution_overlap": {
+    "target_pearson_correlation": 0.25,
+    "realized_pearson_correlation": 0.2500002797022058,
+    "definition": "Pearson correlation across LHS simulator runs between theta1*(1 + 0.8*x) and theta2*g2(x); the theta1*theta2 interaction is excluded.",
+    "theta2_effect": "(1 - 0.25)*(1.5 - x) + 0.25*(1 + 0.8*x)",
+    "design_note": "Each theta marginal retains LHS stratification, while theta2 values are paired with theta1 to attain the requested contribution correlation."
+  }
+}

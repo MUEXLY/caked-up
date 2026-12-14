@@ -9,6 +9,13 @@
 
         "posterior_predictive_samples": 200,
 
+        "multi_chain_settings": {
+            "enabled": true,
+            "n_chains": 3,
+            "initialize_from_prior": true,
+            "random_seed": 2025
+        },
+
         "theta_settings": {
             "theta_initialization":"compositional",
 
@@ -122,13 +129,22 @@
             }
         },
 
-        "orthogonalization_settings":{
-
-            "orthogonalize_delta_eta": true,
-
-            "orthogonalize_kappa": true,
-
-            "theta_epsilon": 1e-2
+        "orthogonalization_settings": {
+            "delta_eta": {
+                "method": "basis_projection",
+                "settings": {
+                    "enabled": true,
+                    "theta_epsilon": 1e-2
+                }
+            },
+            "kappa": {
+                "method": "basis_projection",
+                "settings": {
+                    "enabled": true,
+                    "theta_epsilon": 1e-2,
+                    "pinv_rcond": 1e-10
+                }
+            }
         },
 
         "sigma2_prior_val": 0.002,
@@ -229,6 +245,10 @@
             "delta_posterior_normalized": true,
 
             "delta_posterior_physical": true,
+
+            "emulator_sensitivity_profiles": true,
+
+            "emulator_sensitivity_profiles_filename": "emulator_sensitivity_profiles.png",
 
             "acceptance_trajectory": true,
 

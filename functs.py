@@ -335,6 +335,158 @@ def compute_sensitivities(x_obs, theta_fixed, gp_eta, eps=1e-2):
 
     return G
 
+def get_delta_eta_orthogonalization_settings(calibration_settings):
+    settings = calibration_settings.get("orthogonalization_settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("orthogonalization_settings must be an object")
+
+    component = settings.get("delta_eta")
+    if component is not None:
+        if not isinstance(component, dict):
+            raise ValueError("orthogonalization_settings.delta_eta must be an object")
+        method = component.get("method", "basis_projection")
+        method_settings = component.get("settings", {})
+        if not isinstance(method_settings, dict):
+            raise ValueError(
+                "orthogonalization_settings.delta_eta.settings must be an object"
+            )
+        enabled = bool(
+            method_settings.get(
+                "enabled",
+                method_settings.get("orthogonalize_delta_eta", True),
+            )
+        )
+        theta_epsilon = float(method_settings.get("theta_epsilon", 1e-2))
+    else:
+        method = settings.get("method", "basis_projection")
+        method_settings = settings.get("basis_projection_settings", settings)
+        if not isinstance(method_settings, dict):
+            raise ValueError("basis_projection_settings must be an object")
+        enabled = bool(method_settings.get("orthogonalize_delta_eta", False))
+        theta_epsilon = float(method_settings.get("theta_epsilon", 1e-2))
+
+    if not isinstance(method, str):
+        raise ValueError("delta_eta method must be a string")
+    if method != "basis_projection":
+        raise ValueError(
+            f"Unsupported delta_eta orthogonalization method: {method!r}"
+        )
+    if theta_epsilon <= 0:
+        raise ValueError("delta_eta theta_epsilon must be positive")
+
+    return {
+        "method": method,
+        "enabled": enabled,
+        "orthogonalize_delta_eta": enabled,
+        "theta_epsilon": theta_epsilon,
+    }
+
+
+def get_basis_projection_settings(calibration_settings):
+    """Compatibility wrapper for callers using the legacy helper name."""
+    normalized = get_delta_eta_orthogonalization_settings(calibration_settings)
+    orthogonalization = calibration_settings.get(
+        "orthogonalization_settings", {}
+    )
+    if "delta_eta" not in orthogonalization:
+        return orthogonalization.get(
+            "basis_projection_settings",
+            orthogonalization,
+        )
+    settings = dict(orthogonalization["delta_eta"].get("settings", {}))
+    settings["orthogonalize_delta_eta"] = normalized["enabled"]
+    return settings
+
+def get_kappa_orthogonalization_settings(calibration_settings):
+    settings = calibration_settings.get("orthogonalization_settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("orthogonalization_settings must be an object")
+    component = settings.get("kappa")
+    if component is not None:
+        if not isinstance(component, dict):
+            raise ValueError("orthogonalization_settings.kappa must be an object")
+        method = component.get("method", "basis_projection")
+        method_settings = component.get("settings", {})
+        basis_enabled = True
+        basis_theta_epsilon = 1e-2
+    else:
+        basis_settings = settings.get(
+            "basis_projection_settings",
+            settings,
+        )
+        if not isinstance(basis_settings, dict):
+            raise ValueError("basis_projection_settings must be an object")
+        method = settings.get("kappa_method", "basis_projection")
+        method_settings = settings.get("kappa_method_settings", {})
+        basis_enabled = basis_settings.get("orthogonalize_kappa", True)
+        basis_theta_epsilon = basis_settings.get("theta_epsilon", 1e-2)
+    if not isinstance(method_settings, dict):
+        raise ValueError("kappa method settings must be an object")
+    if not isinstance(method, str):
+        raise ValueError("kappa method must be a string")
+
+    if method == "basis_projection":
+        enabled = bool(
+            method_settings.get(
+                "enabled",
+                basis_enabled,
+            )
+        )
+    elif method == "weighted_sensitivity_projection":
+        enabled = bool(method_settings.get("enabled", True))
+    else:
+        raise ValueError(f"Unsupported kappa orthogonalization method: {method!r}")
+
+    theta_epsilon = float(method_settings.get(
+        "theta_epsilon",
+        basis_theta_epsilon,
+    ))
+    pinv_rcond = float(method_settings.get("pinv_rcond", 1e-10))
+    if theta_epsilon <= 0:
+        raise ValueError("kappa theta_epsilon must be positive")
+    if pinv_rcond < 0:
+        raise ValueError("kappa pinv_rcond must be non-negative")
+
+    return {
+        "method": method,
+        "enabled": enabled,
+        "theta_epsilon": theta_epsilon,
+        "pinv_rcond": pinv_rcond,
+    }
+
+def build_kappa_confounding_bases(G, rcond=1e-10):
+    """Build per-parameter bases for kappa overlap with other theta effects."""
+    G = np.asarray(G, dtype=float)
+    if G.ndim != 2:
+        raise ValueError("G must have shape (n_observations, n_theta)")
+    if not np.all(np.isfinite(G)):
+        raise ValueError("G must contain only finite values")
+    if rcond < 0:
+        raise ValueError("pinv_rcond must be non-negative")
+
+    pinv_G_transpose = np.linalg.pinv(G, rcond=rcond).T
+    bases = []
+    for k in range(G.shape[1]):
+        basis = np.diag(G[:, k]) @ pinv_G_transpose
+        bases.append(np.delete(basis, k, axis=1))
+    return bases
+
+def orthogonalize_kappa_field(kappa, basis, covariance, rcond=1e-10):
+    """Remove covariance-weighted overlap with a fixed confounding basis."""
+    kappa = np.asarray(kappa, dtype=float)
+    basis = np.asarray(basis, dtype=float)
+    covariance = np.asarray(covariance, dtype=float)
+    if basis.shape[0] != kappa.size:
+        raise ValueError("confounding basis must have one row per kappa value")
+    if covariance.shape != (kappa.size, kappa.size):
+        raise ValueError("kappa covariance must be square and match kappa")
+    if basis.shape[1] == 0:
+        return kappa.copy()
+
+    weighted_basis = covariance @ basis
+    weights = np.linalg.pinv(basis.T @ weighted_basis, rcond=rcond)
+    return kappa - weighted_basis @ weights @ (basis.T @ kappa)
+
 def orthogonalize_delta_eta(delta_eta, G, jitter=1e-8):
     # G: (No, dtheta)
     # delta_eta: (No,)

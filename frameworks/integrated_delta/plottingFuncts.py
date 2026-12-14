@@ -1,3 +1,4 @@
+import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -83,6 +84,158 @@ def plot_prior_posterior_densities(
     fig.savefig(path, dpi=150)
     plt.close(fig)
     print(f"Saved prior-posterior density figure to {path}")
+    return path
+
+
+def plot_posterior_predictive_check(
+    observation_domain,
+    observations,
+    simulation_domain,
+    simulations,
+    posterior_mean,
+    posterior_std,
+    domain_labels,
+    figures_directory,
+    filename,
+    title,
+    x_axis_label,
+    response_axis_label,
+    observation_set_label="Observations",
+    simulation_set_label="Simulations",
+):
+    """Plot predictive fit, coloring multivariate-domain data by coordinate 2."""
+    observation_domain = np.asarray(observation_domain, dtype=float)
+    simulation_domain = np.asarray(simulation_domain, dtype=float)
+    if observation_domain.ndim == 1:
+        observation_domain = observation_domain[:, None]
+    if simulation_domain.ndim == 1:
+        simulation_domain = simulation_domain[:, None]
+    if (
+        observation_domain.ndim != 2
+        or simulation_domain.ndim != 2
+        or observation_domain.shape[1] != simulation_domain.shape[1]
+    ):
+        raise ValueError(
+            "Observation and simulation domains must have matching 1D or 2D shapes"
+        )
+    if observation_domain.shape[1] > 2:
+        raise ValueError(
+            "Posterior predictive plotting supports at most two domain coordinates"
+        )
+
+    observations = np.asarray(observations, dtype=float).reshape(-1)
+    simulations = np.asarray(simulations, dtype=float).reshape(-1)
+    posterior_mean = np.asarray(posterior_mean, dtype=float).reshape(-1)
+    posterior_std = np.asarray(posterior_std, dtype=float).reshape(-1)
+    if (
+        len(observations) != len(observation_domain)
+        or len(simulations) != len(simulation_domain)
+        or len(posterior_mean) != len(observation_domain)
+        or len(posterior_std) != len(observation_domain)
+    ):
+        raise ValueError("Domain and response arrays must have matching row counts")
+    if len(domain_labels) != observation_domain.shape[1]:
+        raise ValueError("domain_labels must match the domain coordinates")
+
+    figure, axis = plt.subplots(figsize=(8, 6))
+    observation_x = observation_domain[:, 0]
+    simulation_x = simulation_domain[:, 0]
+    observation_order = np.argsort(observation_x)
+
+    if observation_domain.shape[1] == 1:
+        axis.scatter(
+            observation_x,
+            observations,
+            label=f"{observation_set_label} data",
+            marker="o",
+            s=45,
+        )
+        axis.scatter(
+            simulation_x,
+            simulations,
+            label=f"{simulation_set_label} runs",
+            marker="x",
+            alpha=0.7,
+        )
+        axis.plot(
+            observation_x[observation_order],
+            posterior_mean[observation_order],
+            label="Posterior mean",
+            linewidth=2,
+        )
+        axis.fill_between(
+            observation_x[observation_order],
+            (posterior_mean - 2 * posterior_std)[observation_order],
+            (posterior_mean + 2 * posterior_std)[observation_order],
+            alpha=0.25,
+            label="±2 posterior std",
+        )
+    else:
+        observation_z = observation_domain[:, 1]
+        simulation_z = simulation_domain[:, 1]
+        z_min = float(min(observation_z.min(), simulation_z.min()))
+        z_max = float(max(observation_z.max(), simulation_z.max()))
+        if z_min == z_max:
+            z_min -= 0.5
+            z_max += 0.5
+        observations_artist = axis.scatter(
+            observation_x,
+            observations,
+            c=observation_z,
+            cmap="viridis",
+            vmin=z_min,
+            vmax=z_max,
+            label=f"{observation_set_label} data",
+            marker="o",
+            s=45,
+        )
+        axis.scatter(
+            simulation_x,
+            simulations,
+            c=simulation_z,
+            cmap="viridis",
+            vmin=z_min,
+            vmax=z_max,
+            label=f"{simulation_set_label} runs",
+            marker="x",
+            alpha=0.6,
+        )
+        color_map = plt.get_cmap("viridis")
+        for z_value in np.unique(observation_z):
+            indices = np.flatnonzero(
+                np.isclose(observation_z, z_value, rtol=0.0, atol=1e-12)
+            )
+            order = indices[np.argsort(observation_x[indices])]
+            color = color_map((z_value - z_min) / (z_max - z_min))
+            axis.plot(
+                observation_x[order],
+                posterior_mean[order],
+                color=color,
+                marker="s",
+                linewidth=1.6,
+                label=f"Posterior mean ({domain_labels[1]}={z_value:g})",
+            )
+            axis.fill_between(
+                observation_x[order],
+                (posterior_mean - 2 * posterior_std)[order],
+                (posterior_mean + 2 * posterior_std)[order],
+                color=color,
+                alpha=0.14,
+            )
+        colorbar = figure.colorbar(observations_artist, ax=axis)
+        colorbar.set_label(domain_labels[1])
+
+    axis.set_title(title)
+    axis.set_xlabel(x_axis_label)
+    axis.set_ylabel(response_axis_label)
+    axis.grid(True, alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+    print(f"Saved posterior predictive check figure to {path}")
     return path
 
 
@@ -315,6 +468,269 @@ def plot_emulator_sensitivity_boxplot(
     plt.close(fig)
     print(f"Saved emulator sensitivity boxplot to {path}")
     return path
+
+
+def plot_emulator_sensitivity_profiles(
+    emulator,
+    emulator_inputs,
+    n_domain,
+    domain_labels,
+    response_labels,
+    theta_labels,
+    domain_bounds,
+    theta_scales,
+    response_scales,
+    figures_directory,
+    filename="emulator_sensitivity_profiles.png",
+    reference_sensitivities=None,
+    finite_difference_step=1e-4,
+    n_grid=200,
+):
+    """Plot fitted-emulator response derivatives along each domain input."""
+    emulator_inputs = np.asarray(emulator_inputs, dtype=float)
+    domain_bounds = np.asarray(domain_bounds, dtype=float)
+    theta_scales = np.asarray(theta_scales, dtype=float)
+    response_scales = np.asarray(response_scales, dtype=float)
+    if response_scales.ndim == 0:
+        response_scales = response_scales.reshape(1)
+    n_theta = len(theta_labels)
+    n_outputs = len(response_labels)
+    if emulator_inputs.ndim != 2 or not 0 < n_domain < emulator_inputs.shape[1]:
+        raise ValueError("emulator_inputs must contain domain and theta columns")
+    if len(domain_labels) != n_domain or theta_scales.shape != (n_theta,):
+        raise ValueError("Domain and theta scales must match their labels")
+    if domain_bounds.shape != (n_domain, 2):
+        raise ValueError("domain_bounds must have shape (n_domain, 2)")
+    if response_scales.shape != (n_outputs,):
+        raise ValueError("response_scales must provide one value per response")
+    if np.any(theta_scales <= 0) or np.any(response_scales <= 0):
+        raise ValueError("Physical input and response scales must be positive")
+    if finite_difference_step <= 0 or n_grid < 2:
+        raise ValueError("finite_difference_step and n_grid must be positive")
+    if reference_sensitivities is not None:
+        is_nested = (
+            len(reference_sensitivities) == n_outputs
+            and all(
+                isinstance(output_references, (list, tuple))
+                and len(output_references) == n_theta
+                for output_references in reference_sensitivities
+            )
+        )
+        if not is_nested and (n_outputs != 1 or len(reference_sensitivities) != n_theta):
+            raise ValueError(
+                "reference_sensitivities must provide one reference per "
+                "theta, or one per output and theta"
+            )
+
+    theta_indices = np.arange(n_domain, emulator_inputs.shape[1])
+    center = emulator_inputs.mean(axis=0)
+    x_ranges = emulator_inputs[:, :n_domain].max(axis=0) - emulator_inputs[
+        :, :n_domain
+    ].min(axis=0)
+    theta_ranges = emulator_inputs[:, n_domain:].max(axis=0) - emulator_inputs[
+        :, n_domain:
+    ].min(axis=0)
+    if np.any(x_ranges <= 0) or np.any(theta_ranges <= 0):
+        raise ValueError("Emulator training inputs must vary across all dimensions")
+    normalized_domain_min = emulator_inputs[:, :n_domain].min(axis=0)
+    domain_center = (
+        domain_bounds[:, 0]
+        + (center[:n_domain] - normalized_domain_min)
+        / x_ranges
+        * (domain_bounds[:, 1] - domain_bounds[:, 0])
+    )
+
+    figure, axes = plt.subplots(
+        n_domain * n_outputs,
+        n_theta,
+        figsize=(5.0 * n_theta, 3.8 * n_domain * n_outputs),
+        squeeze=False,
+        sharex="row",
+    )
+    csv_rows = []
+    for domain_index in range(n_domain):
+        normalized_grid = np.linspace(
+            emulator_inputs[:, domain_index].min(),
+            emulator_inputs[:, domain_index].max(),
+            n_grid,
+        )
+        physical_grid = (
+            domain_bounds[domain_index, 0]
+            + (normalized_grid - emulator_inputs[:, domain_index].min())
+            / x_ranges[domain_index]
+            * (domain_bounds[domain_index, 1] - domain_bounds[domain_index, 0])
+        )
+        points = np.tile(center, (n_grid, 1))
+        points[:, domain_index] = normalized_grid
+
+        for theta_index, theta_input_index in enumerate(theta_indices):
+            plus = points.copy()
+            minus = points.copy()
+            plus[:, theta_input_index] += finite_difference_step
+            minus[:, theta_input_index] -= finite_difference_step
+            plus_prediction = np.asarray(emulator.predict(plus), dtype=float)
+            minus_prediction = np.asarray(emulator.predict(minus), dtype=float)
+            if plus_prediction.ndim == 1:
+                plus_prediction = plus_prediction[:, None]
+                minus_prediction = minus_prediction[:, None]
+            if plus_prediction.shape != minus_prediction.shape or (
+                plus_prediction.shape != (n_grid, n_outputs)
+            ):
+                raise ValueError(
+                    "Emulator predictions must have one column per response"
+                )
+            derivative = (
+                plus_prediction - minus_prediction
+            ) / (2.0 * finite_difference_step)
+
+            for output_index, response_label in enumerate(response_labels):
+                physical_derivative = (
+                    derivative[:, output_index]
+                    * response_scales[output_index]
+                    / theta_scales[theta_index]
+                )
+                axis_index = domain_index * n_outputs + output_index
+                ax = axes[axis_index, theta_index]
+                line, = ax.plot(
+                    physical_grid,
+                    physical_derivative,
+                    label="Fitted emulator",
+                    color=f"C{theta_index % 10}",
+                )
+                reference = None
+                if reference_sensitivities is not None:
+                    if n_outputs == 1 and len(reference_sensitivities) == n_theta:
+                        reference = reference_sensitivities[theta_index]
+                    else:
+                        reference = reference_sensitivities[output_index][
+                            theta_index
+                        ]
+                reference_values = None
+                if reference is not None:
+                    reference_values = _evaluate_sensitivity_reference(
+                        reference,
+                        physical_grid,
+                        domain_index=domain_index,
+                        domain_labels=domain_labels,
+                        domain_center=domain_center,
+                    )
+                    ax.plot(
+                        physical_grid,
+                        reference_values,
+                        linestyle="--",
+                        color=line.get_color(),
+                        label="Analytical reference",
+                    )
+                ax.axhline(0.0, color="0.5", linewidth=0.8)
+                ax.set_title(
+                    f"{response_label}: {theta_labels[theta_index]} sensitivity"
+                )
+                ax.set_ylabel(r"$\partial\eta/\partial\theta$")
+                ax.set_xlabel(domain_labels[domain_index])
+                ax.grid(True, alpha=0.25)
+                ax.legend()
+
+                for point_index, x_value in enumerate(physical_grid):
+                    csv_rows.append({
+                        "domain": domain_labels[domain_index],
+                        "response": response_label,
+                        "x": float(x_value),
+                        "parameter": theta_labels[theta_index],
+                        "emulator_sensitivity": float(
+                            physical_derivative[point_index]
+                        ),
+                        "analytical_sensitivity": (
+                            float(reference_values[point_index])
+                            if reference_values is not None
+                            else ""
+                        ),
+                    })
+
+    figure.suptitle(
+        "Fitted emulator sensitivities at the simulator-design center"
+    )
+    figure.tight_layout()
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    figure.savefig(path, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+
+    csv_path = os.path.splitext(path)[0] + ".csv"
+    pd.DataFrame(csv_rows).to_csv(csv_path, index=False)
+    print(f"Saved emulator sensitivity profiles to {path}")
+    return path
+
+
+def _evaluate_sensitivity_reference(
+    specification,
+    x,
+    domain_index=0,
+    domain_labels=None,
+    domain_center=None,
+):
+    if not isinstance(specification, dict):
+        raise ValueError("Each analytical sensitivity reference must be an object")
+    domain_labels = list(domain_labels or [])
+    domain_center = np.asarray(
+        domain_center if domain_center is not None else [0.0],
+        dtype=float,
+    )
+
+    def coordinate_index(value, default):
+        coordinate = specification.get(value)
+        if coordinate is None:
+            return default
+        if isinstance(coordinate, str):
+            if coordinate not in domain_labels:
+                raise ValueError(
+                    f"Unknown sensitivity-reference coordinate: {coordinate!r}"
+                )
+            index = domain_labels.index(coordinate)
+        else:
+            index = int(coordinate)
+        if not 0 <= index < domain_center.size:
+            raise ValueError(
+                f"{value} must select an available domain coordinate"
+            )
+        return index
+
+    coordinate = coordinate_index("coordinate", domain_index)
+    argument = (
+        np.asarray(x, dtype=float)
+        if coordinate == domain_index
+        else np.full_like(np.asarray(x, dtype=float), domain_center[coordinate])
+    )
+    function = specification.get("function")
+    scale = float(specification.get("scale", 1.0))
+    offset = float(specification.get("offset", 0.0))
+    if function == "exp":
+        values = offset + scale * np.exp(
+            float(specification["rate"]) * argument
+        )
+    elif function in {"sin", "cos"}:
+        angle = (
+            float(specification.get("frequency", 1.0)) * argument
+            + float(specification.get("phase", 0.0))
+        )
+        values = offset + scale * (
+            np.sin(angle) if function == "sin" else np.cos(angle)
+        )
+    else:
+        raise ValueError(
+            f"Unknown analytical sensitivity reference: {function!r}"
+        )
+    multiplier_coordinate = specification.get("multiplier_coordinate")
+    if multiplier_coordinate is not None:
+        multiplier_index = coordinate_index(
+            "multiplier_coordinate", domain_index
+        )
+        multiplier = (
+            np.asarray(x, dtype=float)
+            if multiplier_index == domain_index
+            else domain_center[multiplier_index]
+        )
+        values = values * multiplier
+    return values
 
 
 def plot_holdout_predictions(
@@ -830,6 +1246,228 @@ def plot_external_validation(
     return path
 
 
+def plot_emulator_prior_predictive(
+    gp_eta,
+    x_sim,
+    y_sim,
+    x_obs,
+    y_obs,
+    theta_reference_normalized,
+    theta_reference_physical,
+    domain_bounds,
+    response_means,
+    response_scales,
+    domain_labels,
+    response_labels,
+    figures_directory,
+    theta_labels=None,
+    simulation_set_label="Simulation",
+    observation_set_label="Observation",
+    filename="emulator_prior_predictive.png",
+    csv_filename="emulator_prior_predictive.csv",
+    n_grid=200,
+):
+    """Plot the pre-calibration emulator at reference theta with raw data."""
+    x_sim = np.asarray(x_sim, dtype=float)
+    y_sim = np.asarray(y_sim, dtype=float)
+    x_obs = np.asarray(x_obs, dtype=float)
+    y_obs = np.asarray(y_obs, dtype=float)
+    if x_sim.ndim == 1:
+        x_sim = x_sim[:, None]
+    if x_obs.ndim == 1:
+        x_obs = x_obs[:, None]
+    if y_sim.ndim == 1:
+        y_sim = y_sim[:, None]
+    if y_obs.ndim == 1:
+        y_obs = y_obs[:, None]
+    theta_reference_normalized = np.asarray(
+        theta_reference_normalized, dtype=float
+    ).reshape(-1)
+    theta_reference_physical = np.asarray(
+        theta_reference_physical, dtype=float
+    ).reshape(-1)
+    domain_bounds = np.asarray(domain_bounds, dtype=float)
+    response_means = np.asarray(response_means, dtype=float).reshape(-1)
+    response_scales = np.asarray(response_scales, dtype=float).reshape(-1)
+
+    n_domain = x_sim.shape[1]
+    n_responses = y_sim.shape[1]
+    if x_obs.shape[1] != n_domain or domain_bounds.shape != (n_domain, 2):
+        raise ValueError("Simulation, observation, and domain dimensions must match")
+    if y_obs.shape[1] != n_responses:
+        raise ValueError("Simulation and observation response counts must match")
+    if len(response_means) != n_responses or len(response_scales) != n_responses:
+        raise ValueError("Response scales must match the response count")
+    if len(response_labels) != n_responses or len(domain_labels) != n_domain:
+        raise ValueError("Axis labels must match their data dimensions")
+    if len(theta_reference_normalized) != len(theta_reference_physical):
+        raise ValueError("Normalized and physical reference theta must match")
+    if theta_labels is None:
+        theta_labels = [
+            f"theta{index + 1}"
+            for index in range(len(theta_reference_physical))
+        ]
+    if len(theta_labels) != len(theta_reference_physical):
+        raise ValueError("theta_labels must match the theta reference")
+    if np.any(response_scales <= 0):
+        raise ValueError("Response scales must be positive")
+    if n_grid < 2:
+        raise ValueError("n_grid must be at least two")
+
+    domain_ranges = domain_bounds[:, 1] - domain_bounds[:, 0]
+    if np.any(domain_ranges <= 0):
+        raise ValueError("Each application-domain coordinate must have a positive range")
+    if n_domain > 1:
+        contexts = np.unique(np.round(x_obs[:, 1:], decimals=12), axis=0)
+    else:
+        contexts = np.empty((1, 0), dtype=float)
+
+    context_colors = plt.get_cmap("viridis")(
+        np.linspace(0.15, 0.85, len(contexts))
+    )
+    x_grid = np.linspace(domain_bounds[0, 0], domain_bounds[0, 1], n_grid)
+    figure, axes = plt.subplots(
+        n_responses,
+        1,
+        figsize=(9, max(4.5, 3.8 * n_responses)),
+        squeeze=False,
+        sharex=True,
+    )
+    csv_rows = []
+    theta_description = ", ".join(
+        f"{_math_label(label)}={value:.4g}"
+        for label, value in zip(
+            theta_labels, theta_reference_physical
+        )
+    )
+
+    for response_index, axis in enumerate(axes[:, 0]):
+        axis.scatter(
+            x_sim[:, 0],
+            y_sim[:, response_index],
+            color="0.55",
+            alpha=0.25,
+            s=18,
+            label=simulation_set_label,
+            zorder=1,
+        )
+        for context_index, context in enumerate(contexts):
+            context_mask = (
+                np.ones(len(x_obs), dtype=bool)
+                if n_domain == 1
+                else np.all(
+                    np.isclose(x_obs[:, 1:], context, rtol=0.0, atol=1e-10),
+                    axis=1,
+                )
+            )
+            context_label = ", ".join(
+                f"{label}={value:.4g}"
+                for label, value in zip(domain_labels[1:], context)
+            )
+            if context_label:
+                context_label = f" ({context_label})"
+            color = context_colors[context_index]
+            axis.scatter(
+                x_obs[context_mask, 0],
+                y_obs[context_mask, response_index],
+                color=[color],
+                edgecolor="black",
+                linewidth=0.5,
+                s=42,
+                label=f"{observation_set_label}{context_label}",
+                zorder=4,
+            )
+
+            domain_grid = np.tile(
+                np.concatenate(([0.0], context)),
+                (n_grid, 1),
+            )
+            domain_grid[:, 0] = x_grid
+            domain_grid_normalized = (
+                domain_grid - domain_bounds[:, 0]
+            ) / domain_ranges
+            theta_grid = np.tile(
+                theta_reference_normalized, (n_grid, 1)
+            )
+            emulator_inputs = np.hstack((domain_grid_normalized, theta_grid))
+            prediction_mean, prediction_std = gp_eta.predict(
+                emulator_inputs,
+                return_std=True,
+            )
+            prediction_mean = np.asarray(prediction_mean, dtype=float)
+            prediction_std = np.asarray(prediction_std, dtype=float)
+            if prediction_mean.ndim == 1:
+                prediction_mean = prediction_mean[:, None]
+            if prediction_std.ndim == 1:
+                prediction_std = prediction_std[:, None]
+
+            mean_physical = (
+                prediction_mean[:, response_index] * response_scales[response_index]
+                + response_means[response_index]
+            )
+            std_physical = (
+                prediction_std[:, response_index] * response_scales[response_index]
+            )
+            lower = mean_physical - 2.0 * std_physical
+            upper = mean_physical + 2.0 * std_physical
+            axis.plot(
+                x_grid,
+                mean_physical,
+                color=color,
+                linewidth=2,
+                label=f"Emulator mean{context_label}",
+                zorder=3,
+            )
+            axis.fill_between(
+                x_grid,
+                lower,
+                upper,
+                color=color,
+                alpha=0.18,
+                label="Emulator mean ±2 SD" if context_index == 0 else None,
+                zorder=2,
+            )
+            for grid_index in range(n_grid):
+                row = {
+                    label: value
+                    for label, value in zip(domain_labels, domain_grid[grid_index])
+                }
+                row.update({
+                    "response": response_labels[response_index],
+                    "theta_reference_physical": json.dumps(
+                        theta_reference_physical.tolist()
+                    ),
+                    "emulator_mean": mean_physical[grid_index],
+                    "emulator_std": std_physical[grid_index],
+                    "emulator_variance": std_physical[grid_index] ** 2,
+                    "lower_95": lower[grid_index],
+                    "upper_95": upper[grid_index],
+                })
+                csv_rows.append(row)
+
+        axis.set_ylabel(_math_label(response_labels[response_index]))
+        axis.set_title(f"{_math_label(response_labels[response_index])} at reference θ")
+        axis.grid(True, alpha=0.25)
+        axis.legend(fontsize="small", ncol=2)
+
+    axes[-1, 0].set_xlabel(_math_label(domain_labels[0]))
+    figure.suptitle(
+        f"Pre-calibration emulator at reference θ ({theta_description})",
+        y=1.01,
+    )
+    figure.tight_layout()
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    figure.savefig(path, dpi=160, bbox_inches="tight")
+    plt.close(figure)
+    pd.DataFrame(csv_rows).to_csv(
+        os.path.join(figures_directory, csv_filename),
+        index=False,
+    )
+    print(f"Saved emulator prior predictive figure to {path}")
+    return path
+
+
 def generate_rawData_figure(
     model_data,
     obs_data,
@@ -981,6 +1619,227 @@ def plot_delta_acceptance_trajectory(accept_trace, window=50, figures_directory=
     print(f"Saved delta acceptance trajectory figure to {plt_path}")
     plt.close()
 
+
+def plot_ib_mcmc_diagnostics(
+    hyperparameter_trace,
+    hyperparameter_priors,
+    parameter_labels,
+    accept_trace,
+    step_size_trace,
+    burn_in,
+    figures_directory,
+    filename="mcmc_diagnostics.png",
+    acceptance_window=50,
+    target_acceptance=0.35,
+    hyperparameter_labels=None,
+    acceptance_labels=None,
+    step_size_labels=None,
+    hyperparameters_fixed=False,
+    hyperparameter_fields=None,
+):
+    """Plot GP hyperparameters, field acceptance, and proposal scales together."""
+    trace = np.asarray(hyperparameter_trace, dtype=float)
+    if trace.ndim != 3 or trace.shape[2] not in (2, 3):
+        raise ValueError(
+            "hyperparameter_trace must have shape (steps, groups, 2 or 3)"
+        )
+    n_states, n_hyperparameter_groups, _ = trace.shape
+    n_iterations = n_states - 1
+    if n_hyperparameter_groups == 0:
+        raise ValueError("At least one kappa hyperparameter trace is required")
+    hyperparameter_labels = (
+        list(parameter_labels)
+        if hyperparameter_labels is None
+        else list(hyperparameter_labels)
+    )
+    acceptance_labels = (
+        list(parameter_labels)
+        if acceptance_labels is None
+        else list(acceptance_labels)
+    )
+    step_size_labels = (
+        list(parameter_labels)
+        if step_size_labels is None
+        else list(step_size_labels)
+    )
+    if (
+        len(hyperparameter_labels) != n_hyperparameter_groups
+        or len(hyperparameter_priors) != n_hyperparameter_groups
+    ):
+        raise ValueError("Labels and hyperpriors must match the trace groups")
+
+    step_sizes = np.asarray(step_size_trace, dtype=float)
+    if step_sizes.shape != (n_states, len(step_size_labels)):
+        raise ValueError(
+            "step_size_trace must match the step-size labels and trace length"
+        )
+    if len(accept_trace) != len(acceptance_labels) or any(
+        len(values) != n_iterations for values in accept_trace
+    ):
+        raise ValueError("Each acceptance trace must match the MCMC iteration count")
+    burn_in = int(burn_in)
+    if burn_in < 0 or burn_in > n_iterations:
+        raise ValueError("burn_in must be between zero and the iteration count")
+
+    hyperparameter_fields = (
+        [
+            ("ell_prior", r"$\rho$"),
+            ("var_prior", r"$\sigma^2$"),
+        ]
+        if hyperparameter_fields is None and trace.shape[2] == 2
+        else hyperparameter_fields
+    )
+    if hyperparameter_fields is None:
+        hyperparameter_fields = [
+            ("ell_prior", r"$\ell$"),
+            ("var_prior", r"$s^2$"),
+            ("tau_var_prior", r"$\tau^2$"),
+        ]
+    if len(hyperparameter_fields) != trace.shape[2]:
+        raise ValueError("Hyperparameter fields must match the trace columns")
+    n_columns = len(hyperparameter_fields)
+    n_rows = n_hyperparameter_groups + 2
+    fig = plt.figure(figsize=(
+        6.5 * n_columns,
+        max(7, 2.6 * n_hyperparameter_groups + 5),
+    ))
+    grid = fig.add_gridspec(
+        n_rows,
+        n_columns,
+        height_ratios=[1] * n_hyperparameter_groups + [1.25, 1.0],
+        hspace=0.5,
+        wspace=0.3,
+    )
+    iterations = np.arange(n_states)
+
+    for group in range(n_hyperparameter_groups):
+        prior = hyperparameter_priors[group]
+        for column, (prior_name, name) in enumerate(hyperparameter_fields):
+            ax = fig.add_subplot(grid[group, column])
+            prior_parameters = prior[prior_name]
+            mu = float(prior_parameters["mu"])
+            sigma = float(prior_parameters["sigma"])
+            lower = np.exp(mu - 1.96 * sigma)
+            upper = np.exp(mu + 1.96 * sigma)
+            median = np.exp(mu)
+            ax.axhspan(
+                lower,
+                upper,
+                color="tab:orange",
+                alpha=0.16,
+                label="95% hyperprior interval",
+            )
+            ax.axhline(
+                median,
+                color="tab:orange",
+                linestyle="--",
+                label="Hyperprior median",
+            )
+            ax.plot(
+                iterations,
+                trace[:, group, column],
+                color="tab:blue",
+                linewidth=1.0,
+                label=(
+                    "Fixed value"
+                    if hyperparameters_fixed
+                    else "MCMC state"
+                ),
+            )
+            ax.axhline(
+                trace[0, group, column],
+                color="black",
+                linestyle=":",
+                label="Initial value",
+            )
+            ax.axvspan(0, burn_in, color="0.5", alpha=0.08)
+            ax.axvline(
+                burn_in,
+                color="tab:red",
+                linestyle="--",
+                label="Burn-in end",
+            )
+            ax.set_yscale("log")
+            ax.set_xlim(0, max(n_iterations, 1))
+            ax.set_xlabel("MCMC iteration")
+            ax.set_ylabel(name)
+            ax.set_title(f"{_math_label(hyperparameter_labels[group])}: {name}")
+            ax.grid(True, alpha=0.25)
+            if group == 0 and column == 0:
+                ax.legend(loc="best", fontsize="small")
+
+    acceptance_axis = fig.add_subplot(grid[n_hyperparameter_groups, :])
+    window = max(1, int(acceptance_window))
+    for group, values in enumerate(accept_trace):
+        accepts = np.asarray(values, dtype=float)
+        cumulative = np.concatenate(([0.0], np.cumsum(accepts)))
+        rolling = np.empty(n_iterations, dtype=float)
+        for index in range(n_iterations):
+            stop = index + 1
+            start = max(0, stop - window)
+            rolling[index] = (
+                cumulative[stop] - cumulative[start]
+            ) / (stop - start)
+        acceptance_axis.plot(
+            np.arange(1, n_iterations + 1),
+            rolling,
+            label=_math_label(acceptance_labels[group]),
+        )
+    acceptance_axis.axhline(
+        target_acceptance,
+        color="black",
+        linestyle=":",
+        label=f"Target {target_acceptance:.2f}",
+    )
+    acceptance_axis.axvspan(0, burn_in, color="0.5", alpha=0.08)
+    acceptance_axis.axvline(
+        burn_in, color="tab:red", linestyle="--", label="Burn-in end"
+    )
+    acceptance_axis.set_xlim(0, max(n_iterations, 1))
+    acceptance_axis.set_ylim(0, 1)
+    acceptance_axis.set_xlabel("MCMC iteration")
+    acceptance_axis.set_ylabel(f"Rolling acceptance ({window} iterations)")
+    acceptance_axis.set_title("Sampler block acceptance")
+    acceptance_axis.grid(True, alpha=0.25)
+    acceptance_axis.legend(
+        loc="best",
+        ncol=min(len(acceptance_labels) + 2, 5),
+        fontsize="small",
+    )
+
+    step_axis = fig.add_subplot(grid[n_hyperparameter_groups + 1, :])
+    for group in range(len(step_size_labels)):
+        step_axis.step(
+            iterations,
+            step_sizes[:, group],
+            where="post",
+            label=_math_label(step_size_labels[group]),
+        )
+    step_axis.axvspan(0, burn_in, color="0.5", alpha=0.08)
+    step_axis.axvline(
+        burn_in, color="tab:red", linestyle="--", label="Burn-in end"
+    )
+    step_axis.set_xlim(0, max(n_iterations, 1))
+    step_axis.set_xlabel("MCMC iteration")
+    step_axis.set_ylabel("Proposal step size")
+    step_axis.set_title("Proposal scale")
+    step_axis.grid(True, alpha=0.25)
+    step_axis.legend(
+        loc="best", ncol=min(len(step_size_labels) + 1, 5), fontsize="small"
+    )
+
+    fig.suptitle(
+        "IB MCMC diagnostics"
+        + (" (shared GP hyperparameters fixed)" if hyperparameters_fixed else "")
+    )
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved IB MCMC diagnostics figure to {path}")
+    return path
+
+
 def plot_delta_jump_sizes(delta_chain, figures_directory=None):
     """
     Plot jump magnitudes ||delta^(t) - delta^(t-1)|| for each delta_k.
@@ -1020,3 +1879,110 @@ def plot_delta_jump_sizes(delta_chain, figures_directory=None):
     plt.savefig(plt_path, dpi=150)
     print(f"Saved delta jump size figure to {plt_path}")
     plt.close()
+
+
+def plot_ib_noise_update_diagnostic(
+    sigma2_chain,
+    delta_chain,
+    x_obs,
+    y_obs,
+    theta,
+    gp_eta,
+    eta_predict_fn,
+    burn_in,
+    figures_directory,
+    filename="noise_update_diagnostic.png",
+    max_residual_draws=400,
+    parameter_labels=None,
+):
+    """Plot residual-noise draws against fitted residual and kappa scales.
+
+    Residual diagnostics are evaluated on at most ``max_residual_draws`` evenly
+    spaced iterations to limit repeated emulator predictions for long chains.
+    """
+    sigma2_chain = np.asarray(sigma2_chain, dtype=float)
+    delta_chain = np.asarray(delta_chain, dtype=float)
+    x_obs = np.asarray(x_obs, dtype=float)
+    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    theta = np.asarray(theta, dtype=float).reshape(-1)
+    if sigma2_chain.ndim != 1 or delta_chain.ndim != 3:
+        raise ValueError("sigma2_chain and delta_chain have invalid dimensions")
+    if delta_chain.shape[0] != len(sigma2_chain):
+        raise ValueError("sigma2_chain and delta_chain must have equal lengths")
+    if delta_chain.shape[1] != len(theta) or delta_chain.shape[2] != len(y_obs):
+        raise ValueError("theta, observations, and kappa fields must align")
+    if x_obs.shape[0] != len(y_obs):
+        raise ValueError("x_obs and y_obs must have equal lengths")
+    if np.any(~np.isfinite(sigma2_chain)) or np.any(sigma2_chain <= 0):
+        raise ValueError("sigma2_chain must contain finite positive values")
+    burn_in = int(burn_in)
+    if burn_in < 0 or burn_in >= len(sigma2_chain):
+        raise ValueError("burn_in must be within the saved chain")
+
+    n_iterations, n_parameters, _ = delta_chain.shape
+    draw_indices = np.unique(np.linspace(
+        burn_in, n_iterations - 1,
+        min(max(int(max_residual_draws), 1), n_iterations - burn_in),
+        dtype=int,
+    ))
+    residual_rms = np.empty(len(draw_indices))
+    emulator_sd_rms = np.empty(len(draw_indices))
+    for draw_position, iteration in enumerate(draw_indices):
+        residuals = np.empty(len(y_obs))
+        emulator_variances = np.empty(len(y_obs))
+        for observation_index in range(len(y_obs)):
+            mean, variance = eta_predict_fn(
+                x_obs[observation_index],
+                theta + delta_chain[iteration, :, observation_index],
+                gp_eta,
+            )
+            residuals[observation_index] = y_obs[observation_index] - float(mean)
+            emulator_variances[observation_index] = max(float(variance), 0.0)
+        residual_rms[draw_position] = np.sqrt(np.mean(residuals**2))
+        emulator_sd_rms[draw_position] = np.sqrt(np.mean(emulator_variances))
+
+    iterations = np.arange(n_iterations)
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+    axes[0].plot(iterations, np.sqrt(sigma2_chain), color="tab:red", lw=0.9,
+                 alpha=0.8, label=r"noise SD $\sqrt{\sigma^2}$")
+    axes[0].plot(draw_indices, residual_rms, color="black", lw=1.1,
+                 label="observation residual RMS")
+    axes[0].plot(draw_indices, emulator_sd_rms, color="tab:blue", lw=1.0,
+                 label="emulator predictive SD RMS")
+    axes[0].plot(
+        draw_indices,
+        np.sqrt(sigma2_chain[draw_indices] + emulator_sd_rms**2),
+        color="tab:purple", lw=1.0, ls="--",
+        label="combined noise + emulator SD RMS",
+    )
+    axes[0].set_ylabel("Response scale (normalized units)")
+    axes[0].set_title("Residual-noise update and fitted residual scale")
+    axes[0].legend(ncol=2, fontsize="small")
+    axes[0].grid(True, alpha=0.25)
+
+    labels = (
+        [rf"$\kappa_{{{index + 1}}}$" for index in range(n_parameters)]
+        if parameter_labels is None else list(parameter_labels)
+    )
+    if len(labels) != n_parameters:
+        raise ValueError("parameter_labels must match the kappa field count")
+    for parameter_index, label in enumerate(labels):
+        field_rms = np.sqrt(np.mean(
+            delta_chain[:, parameter_index, :] ** 2, axis=1
+        ))
+        axes[1].plot(
+            iterations, field_rms, lw=0.9,
+            label=f"{_math_label(label)} RMS",
+        )
+    axes[1].set_ylabel("Kappa field RMS (normalized parameter units)")
+    axes[1].set_xlabel("Iteration")
+    axes[1].legend()
+    axes[1].grid(True, alpha=0.25)
+    for ax in axes:
+        ax.axvspan(0, burn_in, color="0.8", alpha=0.35, label="burn-in")
+        ax.axvline(burn_in, color="0.35", ls="--", lw=0.9)
+    plt.tight_layout()
+    path = os.path.join(figures_directory, filename)
+    plt.savefig(path, dpi=160)
+    plt.close(fig)
+    print(f"Saved residual-noise diagnostic figure to {path}")

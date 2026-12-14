@@ -1,0 +1,28 @@
+{
+  "seed": 2028,
+  "sample_sizes": [
+    [
+      10,
+      50
+    ],
+    [
+      20,
+      65
+    ],
+    [
+      35,
+      80
+    ],
+    [
+      50,
+      100
+    ]
+  ],
+  "datasets": [
+    "strongly_confounded",
+    "orthogonal_control",
+    "drifting_zero_offdiagonal_b"
+  ],
+  "nested_design": true,
+  "fixed_truth": true
+}
