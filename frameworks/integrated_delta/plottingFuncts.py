@@ -257,18 +257,24 @@ def _compute_emulator_sensitivities(
     if finite_difference_step <= 0:
         raise ValueError("finite_difference_step must be positive")
 
-    sensitivity = np.empty((len(emulator_inputs), len(theta_indices)))
+    output_count = None
+    columns = []
     for column, theta_index in enumerate(theta_indices):
         plus = emulator_inputs.copy()
         minus = emulator_inputs.copy()
         plus[:, theta_index] += finite_difference_step
         minus[:, theta_index] -= finite_difference_step
-        plus_prediction = np.asarray(emulator.predict(plus)).reshape(-1)
-        minus_prediction = np.asarray(emulator.predict(minus)).reshape(-1)
-        sensitivity[:, column] = (
-            plus_prediction - minus_prediction
-        ) / (2 * finite_difference_step)
-    return sensitivity
+        plus_prediction = np.asarray(emulator.predict(plus), dtype=float)
+        minus_prediction = np.asarray(emulator.predict(minus), dtype=float)
+        if plus_prediction.ndim == 1:
+            plus_prediction = plus_prediction[:, None]
+            minus_prediction = minus_prediction[:, None]
+        if plus_prediction.shape != minus_prediction.shape or plus_prediction.shape[0] != len(emulator_inputs):
+            raise ValueError("Emulator predictions must have shape (rows, outputs)")
+        output_count = plus_prediction.shape[1]
+        columns.append((plus_prediction - minus_prediction) / (2 * finite_difference_step))
+    sensitivity = np.stack(columns, axis=1)
+    return sensitivity[:, :, 0] if output_count == 1 else sensitivity
 
 
 def plot_emulator_sensitivity_pca(
@@ -296,6 +302,53 @@ def plot_emulator_sensitivity_pca(
         theta_indices,
         finite_difference_step=finite_difference_step,
     )
+
+    if sensitivity.ndim == 3:
+        n_outputs = sensitivity.shape[2]
+        fig, axes = plt.subplots(
+            n_outputs, 1, figsize=(8, max(4.0, 3.6 * n_outputs)), squeeze=False
+        )
+        domain_color = (
+            emulator_inputs[:, 1]
+            if emulator_inputs.shape[1] > 1
+            else emulator_inputs[:, 0]
+        )
+        for output_index, ax in enumerate(axes[:, 0]):
+            values = sensitivity[:, :, output_index]
+            if values.shape[1] == 1:
+                points = ax.scatter(
+                    emulator_inputs[:, 0], values[:, 0], c=domain_color,
+                    cmap="viridis", s=30, edgecolors="white", linewidths=0.3,
+                )
+                fig.colorbar(points, ax=ax, label="Other normalized input")
+                ax.set_xlabel("First normalized emulator input")
+                ax.set_ylabel(f"$\\partial y_{output_index + 1}/\\partial \\theta$")
+                ax.set_title(f"Output {output_index + 1}: scalar-theta sensitivity")
+            else:
+                centered = values - values.mean(axis=0)
+                scales = values.std(axis=0)
+                scales[scales == 0] = 1.0
+                standardized = centered / scales
+                pca = PCA(n_components=min(2, values.shape[1], len(values)))
+                scores = pca.fit_transform(standardized)
+                if scores.shape[1] == 1:
+                    scores = np.column_stack((scores[:, 0], np.zeros(len(scores))))
+                points = ax.scatter(
+                    scores[:, 0], scores[:, 1], c=domain_color,
+                    cmap="viridis", s=28, alpha=0.8,
+                )
+                ax.set_xlabel("Sensitivity PC1")
+                ax.set_ylabel("Sensitivity PC2")
+                ax.set_title(f"Output {output_index + 1}: theta-sensitivity PCA")
+                fig.colorbar(points, ax=ax, label="Other normalized input")
+            ax.grid(True, alpha=0.25)
+        fig.tight_layout()
+        os.makedirs(figures_directory, exist_ok=True)
+        path = os.path.join(figures_directory, filename)
+        fig.savefig(path, dpi=250, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved emulator sensitivity PCA figure to {path}")
+        return path
 
     sensitivity_mean = sensitivity.mean(axis=0)
     sensitivity_scale = sensitivity.std(axis=0)
@@ -401,6 +454,36 @@ def plot_emulator_sensitivity_boxplot(
         theta_indices,
         finite_difference_step=finite_difference_step,
     )
+    if sensitivity.ndim == 3:
+        n_outputs = sensitivity.shape[2]
+        fig, axes = plt.subplots(
+            1, n_outputs, figsize=(6.0 * n_outputs, 4.8), squeeze=False
+        )
+        for output_index, ax in enumerate(axes[0]):
+            values = np.abs(sensitivity[:, :, output_index])
+            order = np.argsort(np.median(values, axis=0))[::-1]
+            ranked = values[:, order]
+            ranked_labels = [theta_labels[index] for index in order]
+            positions = np.arange(1, len(ranked_labels) + 1)
+            ax.boxplot(
+                [ranked[:, index] for index in range(len(ranked_labels))],
+                vert=False, positions=positions, patch_artist=True,
+                showfliers=True,
+            )
+            ax.set_yticks(positions)
+            ax.set_yticklabels(ranked_labels)
+            ax.invert_yaxis()
+            ax.set_xlabel(r"$|\partial y/\partial \theta|$")
+            ax.set_title(f"Output {output_index + 1}")
+            ax.grid(True, axis="x", alpha=0.25)
+        fig.suptitle("Emulator sensitivity by response channel")
+        fig.tight_layout()
+        os.makedirs(figures_directory, exist_ok=True)
+        path = os.path.join(figures_directory, filename)
+        fig.savefig(path, dpi=250, bbox_inches="tight")
+        plt.close(fig)
+        print(f"Saved emulator sensitivity boxplot to {path}")
+        return path
     absolute_sensitivity = np.abs(sensitivity)
     order = np.argsort(np.median(absolute_sensitivity, axis=0))[::-1]
     ranked_values = absolute_sensitivity[:, order]
@@ -1477,6 +1560,8 @@ def generate_rawData_figure(
     theta_labels=None,
     application_domain_label=None,
     observation_label=None,
+    output_index=0,
+    filename=None,
 ):
     """
     Create subplots for each theta parameter showing:
@@ -1497,8 +1582,12 @@ def generate_rawData_figure(
         print("Missing required columns (x_, y_, or theta_)")
         return
     
-    # Use first y column as calibration metric
-    y_col = model_y_columns[0]
+    if not 0 <= output_index < len(model_y_columns):
+        raise ValueError("output_index is outside the simulator output columns")
+    if observation_y_columns and output_index >= len(observation_y_columns):
+        raise ValueError("Simulator and observation output counts differ")
+    y_col = model_y_columns[output_index]
+    obs_y_col = observation_y_columns[output_index] if observation_y_columns else None
     x_col = model_x_columns[0]
     
     if theta_labels is None:
@@ -1530,10 +1619,10 @@ def generate_rawData_figure(
                             alpha=0.6, s=50, edgecolors='black', linewidth=0.5)
         
         # Plot observed data
-        if obs_data is not None and observation_y_columns and observation_y_columns[0] in obs_data.columns and observation_x_columns and observation_x_columns[0] in obs_data.columns:
+        if obs_data is not None and obs_y_col and obs_y_col in obs_data.columns and observation_x_columns and observation_x_columns[0] in obs_data.columns:
             ax.scatter(
                 obs_data[observation_x_columns[0]],
-                obs_data[observation_y_columns[0]],
+                obs_data[obs_y_col],
                 color='red',
                 label=f'{observation_set_label} data',
                 alpha=0.8,
@@ -1564,7 +1653,7 @@ def generate_rawData_figure(
     # # print(f'Saved raw data figure to {plt_path}')
     # plt.close()
     # plt.show()
-    plt_path = os.path.join(figures_directory, f'rawData_theta_parameters.png')
+    plt_path = os.path.join(figures_directory, filename or f'rawData_theta_parameters.png')
     plt.savefig(plt_path, dpi=150)
     print(f'Saved raw data figure to {plt_path}')
     plt.close()
@@ -1894,6 +1983,7 @@ def plot_ib_noise_update_diagnostic(
     filename="noise_update_diagnostic.png",
     max_residual_draws=400,
     parameter_labels=None,
+    response_labels=None,
 ):
     """Plot residual-noise draws against fitted residual and kappa scales.
 
@@ -1903,16 +1993,28 @@ def plot_ib_noise_update_diagnostic(
     sigma2_chain = np.asarray(sigma2_chain, dtype=float)
     delta_chain = np.asarray(delta_chain, dtype=float)
     x_obs = np.asarray(x_obs, dtype=float)
-    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    y_obs = np.asarray(y_obs, dtype=float)
+    if y_obs.ndim == 1:
+        y_obs = y_obs[:, None]
     theta = np.asarray(theta, dtype=float).reshape(-1)
-    if sigma2_chain.ndim != 1 or delta_chain.ndim != 3:
+    if sigma2_chain.ndim == 1:
+        sigma2_chain = sigma2_chain[:, None]
+    if sigma2_chain.ndim != 2 or delta_chain.ndim != 3:
         raise ValueError("sigma2_chain and delta_chain have invalid dimensions")
     if delta_chain.shape[0] != len(sigma2_chain):
         raise ValueError("sigma2_chain and delta_chain must have equal lengths")
-    if delta_chain.shape[1] != len(theta) or delta_chain.shape[2] != len(y_obs):
+    if y_obs.ndim != 2 or delta_chain.shape[1] != len(theta) or delta_chain.shape[2] != len(y_obs):
         raise ValueError("theta, observations, and kappa fields must align")
     if x_obs.shape[0] != len(y_obs):
         raise ValueError("x_obs and y_obs must have equal lengths")
+    if sigma2_chain.shape[1] != y_obs.shape[1]:
+        raise ValueError("sigma2_chain must have one column per response")
+    labels = (
+        [f"Response {index + 1}" for index in range(y_obs.shape[1])]
+        if response_labels is None else list(response_labels)
+    )
+    if len(labels) != y_obs.shape[1]:
+        raise ValueError("response_labels must match the response count")
     if np.any(~np.isfinite(sigma2_chain)) or np.any(sigma2_chain <= 0):
         raise ValueError("sigma2_chain must contain finite positive values")
     burn_in = int(burn_in)
@@ -1925,23 +2027,165 @@ def plot_ib_noise_update_diagnostic(
         min(max(int(max_residual_draws), 1), n_iterations - burn_in),
         dtype=int,
     ))
-    residual_rms = np.empty(len(draw_indices))
-    emulator_sd_rms = np.empty(len(draw_indices))
+    residual_rms = np.empty((len(draw_indices), y_obs.shape[1]))
+    emulator_sd_rms = np.empty_like(residual_rms)
     for draw_position, iteration in enumerate(draw_indices):
-        residuals = np.empty(len(y_obs))
-        emulator_variances = np.empty(len(y_obs))
+        residuals = np.empty_like(y_obs)
+        emulator_variances = np.empty_like(y_obs)
         for observation_index in range(len(y_obs)):
             mean, variance = eta_predict_fn(
                 x_obs[observation_index],
                 theta + delta_chain[iteration, :, observation_index],
                 gp_eta,
             )
-            residuals[observation_index] = y_obs[observation_index] - float(mean)
-            emulator_variances[observation_index] = max(float(variance), 0.0)
-        residual_rms[draw_position] = np.sqrt(np.mean(residuals**2))
-        emulator_sd_rms[draw_position] = np.sqrt(np.mean(emulator_variances))
+            residuals[observation_index] = (
+                y_obs[observation_index] - np.asarray(mean).reshape(-1)
+            )
+            emulator_variances[observation_index] = np.maximum(
+                np.asarray(variance).reshape(-1), 0.0
+            )
+        residual_rms[draw_position] = np.sqrt(np.mean(residuals**2, axis=0))
+        emulator_sd_rms[draw_position] = np.sqrt(np.mean(emulator_variances, axis=0))
 
     iterations = np.arange(n_iterations)
+    if y_obs.shape[1] > 1:
+        n_responses = y_obs.shape[1]
+        fig, axes = plt.subplots(
+            n_responses, 2,
+            figsize=(14, max(5.0, 3.8 * n_responses)),
+            squeeze=False, sharex="col",
+        )
+        for channel in range(n_responses):
+            axes[channel, 0].plot(
+                iterations, np.sqrt(sigma2_chain[:, channel]),
+                color="tab:red", lw=0.9, label=r"noise SD $\sqrt{\sigma^2}$",
+            )
+            axes[channel, 0].plot(draw_indices, residual_rms[:, channel], color="black", label="residual RMS")
+            axes[channel, 0].plot(draw_indices, emulator_sd_rms[:, channel], color="tab:blue", label="emulator SD RMS")
+            axes[channel, 0].set_ylabel(f"{labels[channel]}: SD")
+            axes[channel, 0].set_title(f"{labels[channel]}: noise and residual scales")
+            axes[channel, 0].grid(True, alpha=0.25)
+            axes[channel, 0].legend(fontsize="small")
+            axes[channel, 1].plot(
+                iterations, np.sqrt(sigma2_chain[:, channel]),
+                color="tab:red", lw=0.9, label="noise SD",
+            )
+            axes[channel, 1].plot(
+                draw_indices,
+                np.sqrt(sigma2_chain[draw_indices, channel] + emulator_sd_rms[:, channel]**2),
+                color="tab:purple", lw=1.0, ls="--", label="combined noise + emulator SD",
+            )
+            axes[channel, 1].set_ylabel(f"{labels[channel]}: SD")
+            axes[channel, 1].set_title(f"{labels[channel]}: combined predictive error scale")
+            axes[channel, 1].grid(True, alpha=0.25)
+            axes[channel, 1].legend(fontsize="small")
+        axes[-1, 0].set_xlabel("MCMC iteration")
+        axes[-1, 1].set_xlabel("MCMC iteration")
+        fig.suptitle("Residual-noise update by response channel")
+        fig.tight_layout()
+        os.makedirs(figures_directory, exist_ok=True)
+        path = os.path.join(figures_directory, filename)
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        print(f"Saved residual-noise diagnostic to {path}")
+        return path
+
+
+def plot_recovered_kappa_surface(
+    coordinate_1,
+    coordinate_2,
+    kappa_surface_mean,
+    observation_domain,
+    observation_kappa_mean,
+    domain_labels,
+    kappa_labels,
+    figures_directory,
+    filename="kappa_recovered_surface.png",
+    logarithmic_coordinate_1=False,
+):
+    """Plot posterior-mean kappa fields as 3D surfaces over a 2D domain."""
+    coordinate_1 = np.asarray(coordinate_1, dtype=float)
+    coordinate_2 = np.asarray(coordinate_2, dtype=float)
+    kappa_surface_mean = np.asarray(kappa_surface_mean, dtype=float)
+    observation_domain = np.asarray(observation_domain, dtype=float)
+    observation_kappa_mean = np.asarray(observation_kappa_mean, dtype=float)
+    if len(domain_labels) != 2:
+        raise ValueError("Recovered kappa surfaces require two domain labels")
+    if kappa_surface_mean.ndim == 1:
+        kappa_surface_mean = kappa_surface_mean[None, :]
+    n_parameters = kappa_surface_mean.shape[0]
+    if len(kappa_labels) != n_parameters:
+        raise ValueError("kappa_labels must match the number of kappa fields")
+    expected_grid_size = len(coordinate_1) * len(coordinate_2)
+    if kappa_surface_mean.shape != (n_parameters, expected_grid_size):
+        raise ValueError("kappa_surface_mean does not match the requested grid")
+    if observation_kappa_mean.shape != (n_parameters, len(observation_domain)):
+        raise ValueError("observation_kappa_mean must match parameters and observations")
+
+    surface_shape = (len(coordinate_2), len(coordinate_1))
+    display_x = (
+        np.log10(coordinate_1) if logarithmic_coordinate_1 else coordinate_1
+    )
+    mesh_x, mesh_y = np.meshgrid(display_x, coordinate_2, indexing="xy")
+    surfaces = kappa_surface_mean.reshape((n_parameters, *surface_shape))
+    maximum = max(float(np.max(np.abs(surfaces))), 1e-12)
+    figure = plt.figure(figsize=(8.4 * n_parameters, 7.0))
+    for parameter in range(n_parameters):
+        axis = figure.add_subplot(1, n_parameters, parameter + 1, projection="3d")
+        surface = axis.plot_surface(
+            mesh_x,
+            mesh_y,
+            surfaces[parameter],
+            cmap="coolwarm",
+            vmin=-maximum,
+            vmax=maximum,
+            linewidth=0,
+            antialiased=True,
+            alpha=0.9,
+        )
+        obs_x = observation_domain[:, 0]
+        if logarithmic_coordinate_1:
+            obs_x = np.log10(obs_x)
+        axis.scatter(
+            obs_x,
+            observation_domain[:, 1],
+            observation_kappa_mean[parameter],
+            color="black",
+            s=24,
+            depthshade=False,
+            label="Posterior mean at observations",
+        )
+        if logarithmic_coordinate_1:
+            axis.set_xticks(np.log10(coordinate_1[::max(1, len(coordinate_1) // 5)]))
+            axis.set_xticklabels([
+                f"{value:.3g}"
+                for value in coordinate_1[::max(1, len(coordinate_1) // 5)]
+            ])
+            axis.set_xlabel(f"{domain_labels[0]} (log scale)", labelpad=9)
+        else:
+            axis.set_xlabel(domain_labels[0], labelpad=9)
+        axis.set_ylabel(domain_labels[1], labelpad=9)
+        axis.set_zlabel(_math_label(kappa_labels[parameter]), labelpad=8)
+        axis.set_title(f"Posterior mean {_math_label(kappa_labels[parameter])}")
+        axis.view_init(elev=26, azim=-135)
+        axis.legend(loc="upper left", fontsize="small")
+        figure.colorbar(
+            surface, ax=axis, shrink=0.68, pad=0.12,
+            label=_math_label(kappa_labels[parameter]),
+        )
+    figure.subplots_adjust(wspace=0.12, top=0.9)
+    os.makedirs(figures_directory, exist_ok=True)
+    path = os.path.join(figures_directory, filename)
+    figure.savefig(path, dpi=180, bbox_inches="tight")
+    plt.close(figure)
+    print(f"Saved recovered kappa surface figure to {path}")
+    return path
+
+    sigma2_chain = sigma2_chain[:, 0]
+    residual_rms = residual_rms[:, 0]
+    emulator_sd_rms = emulator_sd_rms[:, 0]
+    y_obs = y_obs[:, 0]
+
     fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
     axes[0].plot(iterations, np.sqrt(sigma2_chain), color="tab:red", lw=0.9,
                  alpha=0.8, label=r"noise SD $\sqrt{\sigma^2}$")

@@ -8,6 +8,23 @@ from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, ConstantKernel as C
 
 
+class _MultiOutputEmulator:
+    """Independent GP emulators sharing input and channel order."""
+    def __init__(self, models):
+        self.models = models
+
+    @property
+    def kernel_(self):
+        return [model.kernel_ for model in self.models]
+
+    def predict(self, inputs, return_std=False):
+        results = [model.predict(inputs, return_std=return_std) for model in self.models]
+        if return_std:
+            means, stds = zip(*results)
+            return np.column_stack(means), np.column_stack(stds)
+        return np.column_stack(results)
+
+
 try:  # package import from the combined application
     from .plottingFuncts import *
     from .functs import *
@@ -359,16 +376,20 @@ def main(config_path="config.json"):
     figure_options = output_settings['figure_options']
     
     if figure_options['data_priors']:
-        generate_rawData_figure(
-            model_data,
-            obs_data,
-            figures_directory,
-            observation_set_label=observation_set_label,
-            simulation_set_label=simulation_set_label,
-            theta_labels=theta_labels,
-            application_domain_label=app_labels[0],
-            observation_label=observation_labels[0],
-        )
+        output_names = [col[2:] for col in model_data.columns if col.startswith('y_')]
+        for output_index, output_name in enumerate(output_names):
+            generate_rawData_figure(
+                model_data, obs_data, figures_directory,
+                observation_set_label=observation_set_label,
+                simulation_set_label=simulation_set_label,
+                theta_labels=theta_labels,
+                application_domain_label=app_labels[0],
+                observation_label=(observation_labels[output_index]
+                                   if output_index < len(observation_labels) else output_name),
+                output_index=output_index,
+                filename=(f"rawData_theta_parameters_{output_name}.png"
+                          if len(output_names) > 1 else None),
+            )
 
     # Simulator inputs
     x_sim = model_normalized[[col for col in model_normalized.columns if col.startswith('x_')]]
@@ -402,14 +423,20 @@ def main(config_path="config.json"):
     gp_eta.fit(Z_sim, y_sim)
 
     x_obs = observation_normalized[[col for col in observation_normalized.columns if col.startswith('x_')]].values
-    y_obs = observation_normalized[[col for col in observation_normalized.columns if col.startswith('xi_')]].values.flatten()
+    observation_output_columns = [
+        col for col in observation_normalized.columns if col.startswith('xi_')
+    ]
+    y_obs = observation_normalized[observation_output_columns].to_numpy(dtype=float)
+    if y_obs.shape[1] == 1:
+        y_obs = y_obs[:, 0]
     response_columns = [
         column for column in model_data.columns if column.startswith("y_")
     ]
     if not response_columns:
         raise ValueError("At least one simulator response column is required")
-    response_scale = float(model_data[response_columns[0]].std())
-    if not np.isfinite(response_scale) or response_scale <= 0:
+    response_scales = model_data[response_columns].std().to_numpy(dtype=float)
+    response_scale = float(response_scales[0])
+    if not np.all(np.isfinite(response_scales)) or np.any(response_scales <= 0):
         raise ValueError("Simulator response scale must be finite and positive")
 
     dtheta = theta_sim.shape[1]
@@ -438,16 +465,21 @@ def main(config_path="config.json"):
         length_scale_bounds=(1e-2, 1e2)
     )
 
-    gp_eta = GaussianProcessRegressor(
-        kernel=kernel_eta,
-        alpha=1e-6,
-        normalize_y=True,
-        n_restarts_optimizer=5
-    )
-
     if chain_index is not None:
         np.random.seed(int(config.get("emulator_random_seed", 0)))
-    gp_eta.fit(Z_sim, y_sim)
+    if y_sim.shape[1] == 1:
+        gp_eta = GaussianProcessRegressor(
+            kernel=kernel_eta, alpha=1e-6, normalize_y=True,
+            n_restarts_optimizer=5
+        ).fit(Z_sim, y_sim.iloc[:, 0].to_numpy())
+    else:
+        gp_eta = _MultiOutputEmulator([
+            GaussianProcessRegressor(
+                kernel=kernel_eta, alpha=1e-6, normalize_y=True,
+                n_restarts_optimizer=5
+            ).fit(Z_sim, y_sim.iloc[:, index].to_numpy())
+            for index in range(y_sim.shape[1])
+        ])
     if chain_index is not None:
         np.random.seed(int(config.get("random_seed", 0)))
 
@@ -696,7 +728,7 @@ def main(config_path="config.json"):
     noise_prior_units = calibration_settings.get("sigma2_prior_units", "physical")
     if noise_prior_units not in {"physical", "normalized"}:
         raise ValueError("sigma2_prior_units must be 'physical' or 'normalized'")
-    noise_scale = response_scale if noise_prior_units == "physical" else 1.0
+    noise_scale = response_scales if noise_prior_units == "physical" else np.ones_like(response_scales)
     sigma2_prior_sd = float(calibration_settings.get("sigma2_prior_val", 0.02))
     sigma2 = (sigma2_prior_sd / noise_scale) ** 2
 
@@ -727,7 +759,7 @@ def main(config_path="config.json"):
     # Storage
     delta_chain = np.zeros((Nmcmc, dtheta, No))
     delta_z_chain = np.zeros_like(delta_chain)
-    sigma2_chain = np.zeros(Nmcmc)
+    sigma2_chain = np.zeros((Nmcmc, len(response_columns)))
     hyperparameter_trace = np.full((Nmcmc + 1, dtheta, 2), np.nan)
     hyperparameter_trace[0, :, 0] = ell_delta
     hyperparameter_trace[0, :, 1] = var_delta
@@ -1074,11 +1106,11 @@ def main(config_path="config.json"):
     report_index = No - 1
     print(
         f"x_obs[{report_index}] = {x_obs[report_index, 0]:.3f}, "
-        f"y_obs = {y_obs[report_index]:.3f}, "
-        f"post pred mean = {y_post_mean[report_index]:.3f}, "
+        f"y_obs = {np.asarray(y_obs[report_index]).reshape(-1)[0]:.3f}, "
+        f"post pred mean = {np.asarray(y_post_mean[report_index]).reshape(-1)[0]:.3f}, "
         f"95% predictive interval = "
-        f"[{y_post_mean[report_index] - 2 * y_post_std[report_index]:.3f}, "
-        f"{y_post_mean[report_index] + 2 * y_post_std[report_index]:.3f}]"
+        f"[{np.asarray(y_post_mean[report_index]).reshape(-1)[0] - 2 * np.asarray(y_post_std[report_index]).reshape(-1)[0]:.3f}, "
+        f"{np.asarray(y_post_mean[report_index]).reshape(-1)[0] + 2 * np.asarray(y_post_std[report_index]).reshape(-1)[0]:.3f}]"
     )
 
     # ============================================================
@@ -1087,22 +1119,30 @@ def main(config_path="config.json"):
 
 
     y_obs_col = [col for col in obs_data.columns if col.startswith('xi_')][0]
+    y_observation_columns = [col for col in obs_data.columns if col.startswith('xi_')]
     x_sim_cols = [col for col in model_data.columns if col.startswith('x_')]
     y_sim_col = [col for col in model_data.columns if col.startswith('y_')][0]
+    y_sim_columns = [col for col in model_data.columns if col.startswith('y_')]
     x_sim_min = model_data[x_sim_cols].min().to_numpy(dtype=float)
     x_sim_max = model_data[x_sim_cols].max().to_numpy(dtype=float)
 
     x_obs_phys = x_obs * (x_sim_max - x_sim_min) + x_sim_min
     x_sim_phys = x_sim.to_numpy() * (x_sim_max - x_sim_min) + x_sim_min
 
-    y_sim_mean = model_data[y_sim_col].mean()
-    y_sim_std = model_data[y_sim_col].std()
-
-    y_obs_phys = y_obs * y_sim_std + y_sim_mean
-    y_sim_phys = y_sim * y_sim_std + y_sim_mean
-
-    y_post_mean_phys = y_post_mean * y_sim_std + y_sim_mean
-    y_post_std_phys = y_post_std * y_sim_std
+    y_sim_mean = model_data[y_sim_columns].mean().to_numpy(dtype=float)
+    y_sim_std = model_data[y_sim_columns].std().to_numpy(dtype=float)
+    if len(y_sim_columns) == 1:
+        y_sim_mean, y_sim_std = float(y_sim_mean[0]), float(y_sim_std[0])
+    y_obs_phys = np.asarray(y_obs) * y_sim_std + y_sim_mean
+    y_sim_phys = y_sim.to_numpy(dtype=float) * y_sim_std + y_sim_mean
+    if y_sim_phys.shape[1] == 1:
+        y_sim_phys = y_sim_phys[:, 0]
+    y_post_mean_phys = np.asarray(y_post_mean) * y_sim_std + y_sim_mean
+    y_post_std_phys = np.asarray(y_post_std) * y_sim_std
+    if len(y_sim_columns) == 1:
+        y_obs_phys = np.asarray(y_obs_phys).reshape(-1)
+        y_post_mean_phys = np.asarray(y_post_mean_phys).reshape(-1)
+        y_post_std_phys = np.asarray(y_post_std_phys).reshape(-1)
 
     theta_min = model_data[theta_cols].min().values
     theta_max = model_data[theta_cols].max().values
@@ -1114,6 +1154,91 @@ def main(config_path="config.json"):
 
 
     delta_chain_phys = delta_chain * theta_range[:, None]
+
+    if figure_options.get("kappa_recovered_surface", True) and x_obs.shape[1] == 2:
+        surface_points = int(
+            figure_options.get("kappa_recovered_surface_grid_points", 50)
+        )
+        surface_draw_count = int(
+            figure_options.get("kappa_recovered_surface_posterior_samples", 100)
+        )
+        if surface_points < 2 or surface_draw_count < 1:
+            raise ValueError(
+                "Recovered kappa surface grid and posterior sample counts must be positive"
+            )
+        if x_sim_min[0] > 0 and x_sim_max[0] / x_sim_min[0] >= 10:
+            surface_coordinate_1 = np.geomspace(
+                x_sim_min[0], x_sim_max[0], surface_points
+            )
+            log_surface_coordinate_1 = True
+        else:
+            surface_coordinate_1 = np.linspace(
+                x_sim_min[0], x_sim_max[0], surface_points
+            )
+            log_surface_coordinate_1 = False
+        surface_coordinate_2 = np.linspace(
+            x_sim_min[1], x_sim_max[1], surface_points
+        )
+        surface_mesh_1, surface_mesh_2 = np.meshgrid(
+            surface_coordinate_1, surface_coordinate_2, indexing="xy"
+        )
+        surface_domain_physical = np.column_stack((
+            surface_mesh_1.ravel(), surface_mesh_2.ravel()
+        ))
+        surface_domain_normalized = (
+            surface_domain_physical - x_sim_min
+        ) / (x_sim_max - x_sim_min)
+        posterior_iterations = np.arange(posterior_start, Nmcmc)
+        selected_positions = np.linspace(
+            0,
+            len(posterior_iterations) - 1,
+            min(surface_draw_count, len(posterior_iterations)),
+        ).round().astype(int)
+        selected_iterations = posterior_iterations[selected_positions]
+        surface_draws = []
+        for iteration in selected_iterations:
+            if sensitivity_split_enabled:
+                surface_mean, _ = evaluate_sensitivity_split_surface_draw(
+                    surface_domain_normalized,
+                    c_chain[iteration],
+                    m_chain[iteration],
+                    n_chain[iteration],
+                    hyperparameter_trace[iteration + 1, 0],
+                    sensitivity_split_model,
+                    theta_fixed,
+                    gp_eta,
+                )
+            else:
+                surface_mean, _ = evaluate_gp_kappa_surface_draw(
+                    x_obs,
+                    surface_domain_normalized,
+                    delta_z_chain[iteration],
+                    hyperparameter_trace[iteration + 1],
+                    W,
+                    (
+                        kappa_confounding_bases
+                        if weighted_kappa_projection_enabled else None
+                    ),
+                    kappa_orthogonalization["projection_strength"],
+                )
+            surface_draws.append(np.asarray(surface_mean) * theta_range[:, None])
+        recovered_surface_mean = np.mean(surface_draws, axis=0)
+        recovered_observation_mean = delta_chain[posterior_start:].mean(axis=0) * theta_range[:, None]
+        plot_recovered_kappa_surface(
+            surface_coordinate_1,
+            surface_coordinate_2,
+            recovered_surface_mean,
+            x_obs_phys,
+            recovered_observation_mean,
+            app_labels,
+            kappa_labels,
+            figures_directory,
+            filename=figure_options.get(
+                "kappa_recovered_surface_filename",
+                "kappa_recovered_surface.png",
+            ),
+            logarithmic_coordinate_1=log_surface_coordinate_1,
+        )
 
     surface_settings = output_settings.get("multivariate_surface_settings", {})
     if (
@@ -1998,44 +2123,45 @@ def main(config_path="config.json"):
     # ============================================================
     if figure_options['posterior_predict_normalized']:
         print('Plotting posterior predictive check (normalized)...')
-        plot_posterior_predictive_check(
-            observation_domain=x_obs,
-            observations=y_obs,
-            simulation_domain=x_sim,
-            simulations=y_sim,
-            posterior_mean=y_post_mean,
-            posterior_std=y_post_std,
-            domain_labels=app_labels,
-            figures_directory=figures_directory,
-            filename="posterior_predictive_check_normalized.png",
-            title=f"Posterior Predictive Fit with {simulation_set_label} Runs",
-            x_axis_label=f"{app_labels[0]} (normalized domain)",
-            response_axis_label="y (normalized)",
-            observation_set_label=observation_set_label,
-            simulation_set_label=simulation_set_label,
-        )
+        for channel, (obs_col, sim_col) in enumerate(zip(y_observation_columns, y_sim_columns)):
+            suffix = "" if channel == 0 else f"_{sim_col[2:]}"
+            plot_posterior_predictive_check(
+                observation_domain=x_obs,
+                observations=np.asarray(y_obs) if len(y_sim_columns) == 1 else np.asarray(y_obs)[:, channel],
+                simulation_domain=x_sim,
+                simulations=np.asarray(y_sim).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_sim)[:, channel],
+                posterior_mean=np.asarray(y_post_mean).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_post_mean)[:, channel],
+                posterior_std=np.asarray(y_post_std).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_post_std)[:, channel],
+                domain_labels=app_labels,
+                figures_directory=figures_directory,
+                filename=f"posterior_predictive_check_normalized{suffix}.png",
+                title=f"Posterior Predictive Fit: {obs_col[3:]} ({simulation_set_label})",
+                x_axis_label=f"{app_labels[0]} (normalized domain)",
+                response_axis_label=f"{obs_col[3:]} (normalized)",
+                observation_set_label=observation_set_label,
+                simulation_set_label=simulation_set_label,
+            )
 
     if figure_options['posterior_predict_physical']:
         print('Plotting posterior predictive check (physical)...')
-        plot_posterior_predictive_check(
-            observation_domain=x_obs_phys,
-            observations=y_obs_phys,
-            simulation_domain=x_sim_phys,
-            simulations=y_sim_phys,
-            posterior_mean=y_post_mean_phys,
-            posterior_std=y_post_std_phys,
-            domain_labels=app_labels,
-            figures_directory=figures_directory,
-            filename="posterior_predictive_check_physical.png",
-            title=(
-                f"Posterior Predictive Fit with {simulation_set_label} Runs "
-                "(Physical Units)"
-            ),
-            x_axis_label=f"{app_labels[0]} (physical domain)",
-            response_axis_label="y (physical)",
-            observation_set_label=f"{observation_set_label} (physical)",
-            simulation_set_label=f"{simulation_set_label} (physical)",
-        )
+        for channel, (obs_col, sim_col) in enumerate(zip(y_observation_columns, y_sim_columns)):
+            suffix = "" if channel == 0 else f"_{sim_col[2:]}"
+            plot_posterior_predictive_check(
+                observation_domain=x_obs_phys,
+                observations=np.asarray(y_obs_phys).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_obs_phys)[:, channel],
+                simulation_domain=x_sim_phys,
+                simulations=np.asarray(y_sim_phys).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_sim_phys)[:, channel],
+                posterior_mean=np.asarray(y_post_mean_phys).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_post_mean_phys)[:, channel],
+                posterior_std=np.asarray(y_post_std_phys).reshape(-1) if len(y_sim_columns) == 1 else np.asarray(y_post_std_phys)[:, channel],
+                domain_labels=app_labels,
+                figures_directory=figures_directory,
+                filename=f"posterior_predictive_check_physical{suffix}.png",
+                title=f"Posterior Predictive Fit: {obs_col[3:]} (Physical Units)",
+                x_axis_label=f"{app_labels[0]} (physical domain)",
+                response_axis_label=f"{obs_col[3:]} (physical)",
+                observation_set_label=f"{observation_set_label} (physical)",
+                simulation_set_label=f"{simulation_set_label} (physical)",
+            )
 
     if figure_options['delta_posterior_normalized']:
         print('Plotting delta posterior samples (normalized)...')
@@ -2257,6 +2383,7 @@ def main(config_path="config.json"):
                 "noise_update_diagnostic.png",
             ),
             parameter_labels=kappa_labels,
+            response_labels=[column.replace("y_", "") for column in y_sim_columns],
         )
 
     if figure_options['acceptance_trajectory']:

@@ -442,7 +442,11 @@ def run_delta_sampler(
 ):
     """Run the discrepancy sampler for one calibration training subset."""
     x_obs = np.asarray(x_obs, dtype=float)
-    y_obs = np.asarray(y_obs, dtype=float).ravel()
+    y_obs = np.asarray(y_obs, dtype=float)
+    if y_obs.ndim == 1:
+        y_obs = y_obs[:, None]
+    if y_obs.ndim != 2 or y_obs.shape[0] != len(x_obs):
+        raise ValueError("y_obs must have shape (observations, responses)")
     if orthogonalize_kappa:
         basis = compute_kappa_basis(x_obs, theta, gp_eta, theta_epsilon)
     else:
@@ -463,7 +467,9 @@ def run_delta_sampler(
     var_delta = np.array([
         hyperprior_square_mean(prior["sigma"]) for prior in kappa_hyperpriors
     ])
-    sigma2 = float(sigma2_initial)
+    sigma2 = np.broadcast_to(
+        np.asarray(sigma2_initial, dtype=float), (y_obs.shape[1],)
+    ).copy()
     delta_chain = np.zeros((n_mcmc, dtheta, len(x_obs)))
 
     if random_seed is not None:
@@ -1009,37 +1015,44 @@ def gibbs_sigma2(
     gp_eta,
     a,
     b,
-    current_sigma2,
+    current_sigma2=0.02**2,
     slice_width=1.0,
     max_steps_out=100,
 ):
     """Draw sigma2 from its exact heteroskedastic likelihood conditional."""
-    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    y_obs = np.asarray(y_obs, dtype=float)
+    scalar_output = y_obs.ndim == 1
+    if scalar_output:
+        y_obs = y_obs[:, None]
+    if y_obs.ndim != 2:
+        raise ValueError("y_obs must be one- or two-dimensional")
     x_obs = np.asarray(x_obs, dtype=float)
     delta = np.asarray(delta, dtype=float)
     theta = np.asarray(theta, dtype=float)
-    current_sigma2 = float(current_sigma2)
-    a = float(a)
-    b = float(b)
+    current_sigma2 = np.broadcast_to(
+        np.asarray(current_sigma2, dtype=float), (y_obs.shape[1],)
+    ).copy()
+    a = np.broadcast_to(np.asarray(a, dtype=float), (y_obs.shape[1],)).copy()
+    b = np.broadcast_to(np.asarray(b, dtype=float), (y_obs.shape[1],)).copy()
     if len(x_obs) != len(y_obs) or delta.shape[1] != len(y_obs):
         raise ValueError("Observation, domain, and kappa lengths must match")
-    if not np.isfinite(current_sigma2) or current_sigma2 <= 0:
+    if np.any(~np.isfinite(current_sigma2)) or np.any(current_sigma2 <= 0):
         raise ValueError("current_sigma2 must be finite and positive")
-    if not np.isfinite(a) or a <= 0 or not np.isfinite(b) or b <= 0:
+    if np.any(~np.isfinite(a)) or np.any(a <= 0) or np.any(~np.isfinite(b)) or np.any(b <= 0):
         raise ValueError("Inverse-gamma shape and scale must be positive")
     if slice_width <= 0 or max_steps_out < 1:
         raise ValueError("Slice width and stepping-out limit must be positive")
 
-    residuals = np.empty(len(y_obs), dtype=float)
-    emulator_variances = np.empty(len(y_obs), dtype=float)
+    residuals = np.empty_like(y_obs)
+    emulator_variances = np.empty_like(y_obs)
     for index in range(len(y_obs)):
         mean, variance = eta_predict(
             x_obs[index],
             theta + delta[:, index],
             gp_eta,
         )
-        residuals[index] = y_obs[index] - float(mean)
-        emulator_variances[index] = float(variance)
+        residuals[index] = y_obs[index] - np.asarray(mean).reshape(-1)
+        emulator_variances[index] = np.asarray(variance).reshape(-1)
     if (
         not np.all(np.isfinite(residuals))
         or not np.all(np.isfinite(emulator_variances))
@@ -1047,33 +1060,36 @@ def gibbs_sigma2(
     ):
         raise ValueError("Emulator means and variances must be finite and valid")
 
-    def log_density(value):
-        return _log_sigma2_conditional(
-            value, residuals, emulator_variances, a, b
-        )
-    current_log_sigma2 = np.log(current_sigma2)
-    slice_level = log_density(current_log_sigma2) + np.log(np.random.random())
+    def sample_one(channel):
+        def log_density(value):
+            return _log_sigma2_conditional(
+                value, residuals[:, channel],
+                emulator_variances[:, channel], a[channel], b[channel]
+            )
 
-    left = current_log_sigma2 - slice_width * np.random.random()
-    right = left + slice_width
-    left_steps = np.random.randint(max_steps_out)
-    right_steps = max_steps_out - 1 - left_steps
-    while left_steps > 0 and log_density(left) > slice_level:
-        left -= slice_width
-        left_steps -= 1
-    while right_steps > 0 and log_density(right) > slice_level:
-        right += slice_width
-        right_steps -= 1
-
-    for _ in range(10000):
-        proposal = np.random.uniform(left, right)
-        if log_density(proposal) >= slice_level:
-            return float(np.exp(proposal))
-        if proposal < current_log_sigma2:
-            left = proposal
-        else:
-            right = proposal
-    raise RuntimeError("sigma2 slice sampler failed to find a valid draw")
+        current_log_sigma2 = np.log(current_sigma2[channel])
+        slice_level = log_density(current_log_sigma2) + np.log(np.random.random())
+        left = current_log_sigma2 - slice_width * np.random.random()
+        right = left + slice_width
+        left_steps = np.random.randint(max_steps_out)
+        right_steps = max_steps_out - 1 - left_steps
+        while left_steps > 0 and log_density(left) > slice_level:
+            left -= slice_width
+            left_steps -= 1
+        while right_steps > 0 and log_density(right) > slice_level:
+            right += slice_width
+            right_steps -= 1
+        for _ in range(10000):
+            proposal = np.random.uniform(left, right)
+            if log_density(proposal) >= slice_level:
+                return float(np.exp(proposal))
+            if proposal < current_log_sigma2:
+                left = proposal
+            else:
+                right = proposal
+        raise RuntimeError("sigma2 slice sampler failed to find a valid draw")
+    draws = np.asarray([sample_one(channel) for channel in range(y_obs.shape[1])])
+    return float(draws[0]) if scalar_output else draws
 
 
 def posterior_predictive_moments(
@@ -1095,8 +1111,10 @@ def posterior_predictive_moments(
     n_samples = int(n_samples)
     if delta_chain.ndim != 3:
         raise ValueError("delta_chain must have shape (iterations, parameters, observations)")
-    if sigma2_chain.shape != (delta_chain.shape[0],):
-        raise ValueError("sigma2_chain must have one value per MCMC iteration")
+    if sigma2_chain.ndim == 1:
+        sigma2_chain = sigma2_chain[:, None]
+    if sigma2_chain.shape[0] != delta_chain.shape[0]:
+        raise ValueError("sigma2_chain must have one row per MCMC iteration")
     if theta.ndim != 1 or theta.size != delta_chain.shape[1]:
         raise ValueError("theta must match the parameter dimension of delta_chain")
     if x_obs.ndim != 2:
@@ -1116,10 +1134,12 @@ def posterior_predictive_moments(
         replace=n_samples > len(posterior_indices),
     )
 
-    conditional_means = np.empty((n_samples, len(x_obs)), dtype=float)
+    first_mean, _ = eta_predict(x_obs[0], theta + delta_chain[burn_in, :, 0], gp_eta)
+    n_responses = np.asarray(first_mean).size
+    conditional_means = np.empty((n_samples, len(x_obs), n_responses), dtype=float)
     conditional_variances = np.empty_like(conditional_means)
     for sample_index, iteration in enumerate(sample_indices):
-        if not np.isfinite(sigma2_chain[iteration]) or sigma2_chain[iteration] <= 0:
+        if np.any(~np.isfinite(sigma2_chain[iteration])) or np.any(sigma2_chain[iteration] <= 0):
             raise ValueError("Posterior sigma2 draws must be finite and positive")
         for observation_index, domain in enumerate(x_obs):
             mean, emulator_variance = eta_predict(
@@ -1127,9 +1147,9 @@ def posterior_predictive_moments(
                 theta + delta_chain[iteration, :, observation_index],
                 gp_eta,
             )
-            conditional_means[sample_index, observation_index] = float(mean)
+            conditional_means[sample_index, observation_index] = np.asarray(mean).reshape(-1)
             conditional_variances[sample_index, observation_index] = (
-                float(emulator_variance) + sigma2_chain[iteration]
+                np.asarray(emulator_variance).reshape(-1) + sigma2_chain[iteration]
             )
 
     predictive_mean = conditional_means.mean(axis=0)
@@ -1149,7 +1169,11 @@ def eta_predict(x, theta_star, gp_eta):
 
     m, s2 = gp_eta.predict(z, return_std=True)
 
-    return m[0], s2[0]**2
+    mean = np.asarray(m)[0]
+    variance = np.asarray(s2)[0] ** 2
+    if np.ndim(mean) == 0:
+        return float(mean), float(variance)
+    return mean, np.broadcast_to(variance, np.shape(mean)).copy()
 
 
 def compute_kappa_basis(x_obs, theta, gp_eta, eps=1e-4):
@@ -1160,18 +1184,21 @@ def compute_kappa_basis(x_obs, theta, gp_eta, eps=1e-4):
         raise ValueError("theta_epsilon must be positive")
 
     dtheta = theta.shape[-1]
-    jacobian = np.zeros((len(x_obs), dtheta), dtype=float)
+    jacobian_rows = []
     for index, x in enumerate(x_obs):
         theta_at_x = theta if theta.ndim == 1 else theta[index]
         base, _ = eta_predict(x, theta_at_x, gp_eta)
-        base = float(np.asarray(base).reshape(-1)[0])
+        base = np.asarray(base, dtype=float).reshape(-1)
+        local_jacobian = np.zeros((base.size, dtheta), dtype=float)
         for parameter in range(dtheta):
             perturbed = theta_at_x.copy()
             perturbed[parameter] += eps
             value, _ = eta_predict(x, perturbed, gp_eta)
-            value = float(np.asarray(value).reshape(-1)[0])
-            jacobian[index, parameter] = (value - base) / eps
+            value = np.asarray(value, dtype=float).reshape(-1)
+            local_jacobian[:, parameter] = (value - base) / eps
+        jacobian_rows.append(local_jacobian)
 
+    jacobian = np.vstack(jacobian_rows)
     _, _, right_vectors = np.linalg.svd(jacobian, full_matrices=True)
     return right_vectors.T
 
@@ -1188,14 +1215,13 @@ def compute_kappa_confounding_bases(x_obs, theta, gp_eta, eps=1e-4, rcond=1e-10)
     for index, x in enumerate(x_obs):
         theta_at_x = theta if theta.ndim == 1 else theta[index]
         base, _ = eta_predict(x, theta_at_x, gp_eta)
-        base = float(np.asarray(base).reshape(-1)[0])
+        base = np.asarray(base, dtype=float).reshape(-1)
         for parameter in range(dtheta):
             perturbed = theta_at_x.copy()
             perturbed[parameter] += eps
             value, _ = eta_predict(x, perturbed, gp_eta)
-            sensitivity[index, parameter] = (
-                float(np.asarray(value).reshape(-1)[0]) - base
-            ) / eps
+            value = np.asarray(value, dtype=float).reshape(-1)
+            sensitivity[index, parameter] = np.mean((value - base) / eps)
 
     pinv_sensitivity_transpose = np.linalg.pinv(
         sensitivity, rcond=rcond
@@ -1239,6 +1265,11 @@ def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):
     y_i ~ N( m_i , sigma2 + s_i^2 )
     where emulator provides (m_i, s_i^2)
     """
+    y_obs = np.asarray(y_obs, dtype=float)
+    scalar_output = y_obs.ndim == 1
+    if scalar_output:
+        y_obs = y_obs[:, None]
+    sigma2 = np.broadcast_to(np.asarray(sigma2, dtype=float), (y_obs.shape[1],))
     N = len(y_obs)
     loglike = 0.0
 
@@ -1252,14 +1283,14 @@ def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):
             gp_eta
         )
 
-        total_var = sigma2 + s2_i
+        total_var = sigma2 + np.asarray(s2_i).reshape(-1)
 
-        resid = y_obs[i] - m_i
+        resid = y_obs[i] - np.asarray(m_i).reshape(-1)
 
-        loglike += -0.5 * (
+        loglike += np.sum(-0.5 * (
             np.log(2*np.pi*total_var)
             + resid**2 / total_var
-        )
+        ))
 
     return loglike
 

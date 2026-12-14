@@ -241,3 +241,24 @@ sets these values in every generated case config. The multivariate surface
 benchmark config uses shorter kappa correlation-length priors
 (`rho.log_mu: -2`, `rho.log_sigma: 0.75`) than the general template to allow
 more local spatial variation.
+# Vector-valued simulator responses
+
+IB accepts one or more simulator response columns (`y_*` in `modelPredictions.txt`)
+and the same number of observation response columns (`xi_*` in
+`observationData.txt`). Columns are paired by their file order; theta remains a
+vector of scalar calibration parameters shared by all response channels. The
+simulator and observation domain columns must also have matching dimensions.
+
+For each response channel $r$, IB fits an independent GP
+$\eta_r(x,\theta)$, standardizing the observed response with the simulator
+channel's mean and standard deviation. All channels share the same theta and
+kappa state. Their independent Gaussian observation likelihoods are summed,
+and residual-noise variances are updated separately by channel. The current
+likelihood does not include cross-channel noise covariance.
+
+Raw-data and posterior-predictive figures are emitted per channel. For
+backward compatibility, the first channel keeps the unsuffixed posterior
+predictive filename; subsequent channels include their simulator response
+name. Theta columns and kappa fields are unchanged by the number of response
+channels. External validation and some optional scalar-only sensitivity
+summaries may still require a single response channel.

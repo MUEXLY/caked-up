@@ -440,7 +440,11 @@ def run_sensitivity_split_sampler(
 ):
     """Sample whitened fields jointly and hyperparameters for fixed lambda."""
     x_obs = np.asarray(x_obs, dtype=float)
-    y_obs = np.asarray(y_obs, dtype=float).reshape(-1)
+    y_obs = np.asarray(y_obs, dtype=float)
+    if y_obs.ndim == 1:
+        y_obs = y_obs[:, None]
+    if y_obs.ndim != 2:
+        raise ValueError("y_obs must be one- or two-dimensional")
     theta = np.asarray(theta, dtype=float)
     n_mcmc = int(n_mcmc)
     burn_in = int(burn_in)
@@ -491,8 +495,10 @@ def run_sensitivity_split_sampler(
     component_kappa_chain = np.empty((n_mcmc, 4, 2, n_observations))
     reconstruction_error_chain = np.empty((n_mcmc, 2))
     log_target_chain = np.empty(n_mcmc)
-    sigma2_chain = np.empty(n_mcmc)
-    sigma2 = float(sigma2_initial)
+    sigma2_chain = np.empty((n_mcmc, y_obs.shape[1]))
+    sigma2 = np.broadcast_to(
+        np.asarray(sigma2_initial, dtype=float), (y_obs.shape[1],)
+    ).copy()
     hyperparameter_trace = np.empty((n_mcmc + 1, 1, 3))
     hyperparameter_trace[0, 0] = model["hyperparameter_values"]
     slice_shrinkages = np.empty(n_mcmc, dtype=int)
@@ -703,7 +709,7 @@ def run_sensitivity_split_sampler(
                 "[SENSITIVITY-SPLIT] "
                 f"Iter {iteration + 1}/{n_mcmc} "
                 f"log_target={current_target:.5g} "
-                f"sigma2={sigma2:.5g} "
+                f"sigma2={np.array2string(np.asarray(sigma2), precision=4)} "
                 f"ell={model['ell']:.5g} "
                 f"s={model['s']:.5g} "
                 f"tau={model['tau']:.5g} "
