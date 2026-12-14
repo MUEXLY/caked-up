@@ -16,6 +16,11 @@ class ShrinkagePrior:
     def propose_kappa_field(self, k, field, x_obs, mh_scale):
         """Draw the prior family's symmetric random-walk proposal for a field."""
         return np.asarray(field) + mh_scale * np.random.randn(len(field))
+
+    def covariance(self, k, x_obs):
+        raise NotImplementedError(
+            f"{self.name} does not define a kappa covariance approximation"
+        )
     
     def sample_kappa_field(self, k, kappa_theta, delta_eta, theta, x_obs, y_obs, gp_eta, sigma2, mh_scale):
         raise NotImplementedError
@@ -104,6 +109,11 @@ class GPPrior(ShrinkagePrior):
         return np.asarray(field) + mh_scale * (
             np.linalg.cholesky(covariance) @ np.random.randn(len(x_obs))
         )
+
+    def covariance(self, k, x_obs):
+        return rbf_kernel(
+            x_obs, x_obs, ell=self.ell, var=self.var
+        ) + 1e-8 * np.eye(len(x_obs))
 
     def sample_kappa_field(
         self,
@@ -289,6 +299,9 @@ class LassoPrior(ShrinkagePrior):
 
     def propose_kappa_field(self, k, field, x_obs, mh_scale):
         return np.asarray(field) + mh_scale * np.random.randn(len(x_obs))
+
+    def covariance(self, k, x_obs):
+        return (2.0 / self.lam**2) * np.eye(len(x_obs))
     
     def sample_kappa_field(self,
         k,
@@ -415,6 +428,19 @@ class FusedLassoPrior(ShrinkagePrior):
 
     def propose_kappa_field(self, k, field, x_obs, mh_scale):
         return np.asarray(field) + mh_scale * np.random.randn(len(x_obs))
+
+    def covariance(self, k, x_obs):
+        if self.edges is None:
+            self.build_graph(x_obs)
+        laplacian = np.zeros((len(x_obs), len(x_obs)))
+        for i, j in self.edges:
+            laplacian[i, i] += 1.0
+            laplacian[j, j] += 1.0
+            laplacian[i, j] -= 1.0
+            laplacian[j, i] -= 1.0
+        precision = 0.5 * self.lam**2 * laplacian
+        precision += 1e-8 * np.eye(len(x_obs))
+        return np.linalg.pinv(precision, rcond=1e-10)
 
     def sample_kappa_field(
         self,
@@ -629,6 +655,11 @@ class HorseshoePrior(ShrinkagePrior):
         return np.asarray(field) + (
             mh_scale * np.sqrt(self.local_scale[k]) * np.random.randn(len(x_obs))
         )
+
+    def covariance(self, k, x_obs):
+        self.initialize(k, np.zeros(len(x_obs)))
+        scale = self.tau[k] * self.local_scale[k]
+        return np.diag(scale**2)
     
     def update_local_scales(self, k, z):
 
@@ -859,6 +890,11 @@ class SpikeSlabPrior(ShrinkagePrior):
     def propose_kappa_field(self, k, field, x_obs, mh_scale):
         self.initialize(k, field)
         return np.asarray(field) + mh_scale * np.random.randn(len(x_obs))
+
+    def covariance(self, k, x_obs):
+        self.initialize(k, np.zeros(len(x_obs)))
+        scale = np.where(self.gamma[k], self.sigma_slab, self.sigma_spike)
+        return np.diag(scale**2)
     
     def update_indicators(self, k, z):
 

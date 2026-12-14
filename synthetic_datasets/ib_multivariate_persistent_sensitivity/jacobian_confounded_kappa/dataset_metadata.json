@@ -1,0 +1,55 @@
+{
+  "case": "jacobian_confounded_kappa",
+  "seed": 2025,
+  "n_observations": 10,
+  "n_simulations": 100,
+  "domain": {
+    "x": [
+      0.0,
+      10.0
+    ],
+    "z": [
+      0.5,
+      1.5
+    ]
+  },
+  "experimental_z_levels": [
+    0.579779509907436,
+    0.7097695183729443,
+    1.0906827690993133,
+    1.1949381854476842,
+    1.404653763002279
+  ],
+  "theta_simulation_bounds": [
+    -4.0,
+    4.0
+  ],
+  "theta_baseline": [
+    2.2204460492503132e-17,
+    1.3322676295501878e-17
+  ],
+  "noise_fraction_of_clean_observation_sd": 0.03,
+  "noise_sd": 0.03167239744683588,
+  "simulator": "theta1*(1 + 0.6*sin(2*pi*x/10)) + theta2*z*(1 - 0.6*sin(2*pi*x/10)) + 0.2*x",
+  "jacobian": [
+    "J1 = 1 + 0.6*sin(2*pi*x/10)",
+    "J2 = z*(1 - 0.6*sin(2*pi*x/10))"
+  ],
+  "kappa_truth": [
+    {
+      "offset": 0.5,
+      "terms": [
+        {
+          "coefficient": 0.3,
+          "function": "jacobian_ratio",
+          "numerator": 2,
+          "denominator": 1
+        }
+      ]
+    },
+    {
+      "offset": 0.75,
+      "terms": []
+    }
+  ]
+}

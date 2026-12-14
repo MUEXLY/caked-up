@@ -1,0 +1,20 @@
+{
+  "source_case": "synthetic_datasets/ib_kappa_confounding_benchmark/strongly_confounded",
+  "case": "strongly_confounded",
+  "seed": 2028,
+  "n_observations": 20,
+  "n_simulations": 65,
+  "nested_from_original_10_50": true,
+  "fixed_truth_from_source": true,
+  "theta_baseline": [
+    3.552713678800501e-17,
+    -4.4408920985006264e-17
+  ],
+  "noise_sd": 0.006694756929213336,
+  "off_diagonal_B_for_observation_design": {
+    "B21": 0.3000000000000002,
+    "B12": -0.24999999999999986
+  },
+  "zero_b_coefficients": null,
+  "interpretation": "Strongly confounded kappa is observationally non-identifiable from a constant theta shift; field RMSE is descriptive and is not an achievable recovery target under every method."
+}
