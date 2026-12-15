@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ast
 from pathlib import Path
 
 import matplotlib
@@ -44,6 +45,37 @@ except ImportError:
     from multichain import evaluate_gp_kappa_surface_draw
 
 
+def _parse_curve_vector(value, path, curve_id, column):
+    """Parse a scalar sample or an encoded vector from one CSV cell."""
+    if isinstance(value, (list, tuple, np.ndarray)):
+        parsed = np.asarray(value, dtype=float).reshape(-1)
+    elif pd.isna(value):
+        parsed = np.asarray([], dtype=float)
+    elif isinstance(value, (int, float, np.number)):
+        parsed = np.asarray([value], dtype=float)
+    else:
+        text = str(value).strip()
+        try:
+            decoded = json.loads(text)
+        except (json.JSONDecodeError, TypeError):
+            try:
+                decoded = ast.literal_eval(text)
+            except (ValueError, SyntaxError):
+                decoded = None
+        if isinstance(decoded, (list, tuple, np.ndarray)):
+            parsed = np.asarray(decoded, dtype=float).reshape(-1)
+        else:
+            separator = ";" if ";" in text else ("|" if "|" in text else ",")
+            parsed = np.fromstring(text, sep=separator, dtype=float)
+    if parsed.size == 0 or np.any(~np.isfinite(parsed)):
+        raise ValueError(
+            f"Could not read finite numeric samples in {path}, curve {curve_id!r}, "
+            f"column {column!r}. Use a long table (one numeric sample per row) "
+            "or a quoted JSON array such as \"[0.1, 0.2]\"."
+        )
+    return parsed
+
+
 def _read_curve_cases(path, delimiter, settings, simulator):
     frame = pd.read_csv(path, sep=delimiter)
     case_column = settings.get("case_id_column", "curve_id")
@@ -64,7 +96,6 @@ def _read_curve_cases(path, delimiter, settings, simulator):
 
     cases = []
     for case_id, rows in frame.groupby(case_column, sort=False):
-        rows = rows.sort_values(strain_column, kind="stable")
         domain_values = rows[domain_columns].to_numpy(dtype=float)
         if not np.allclose(domain_values, domain_values[0], rtol=1e-10, atol=1e-12):
             raise ValueError(f"Curve {case_id!r} has changing application-domain coordinates")
@@ -74,8 +105,30 @@ def _read_curve_cases(path, delimiter, settings, simulator):
         )
         if simulator and not np.allclose(theta_values, theta_values[0], rtol=1e-10, atol=1e-12):
             raise ValueError(f"Simulator curve {case_id!r} has changing theta values")
-        strain = rows[strain_column].to_numpy(dtype=float)
-        response = rows[response_column].to_numpy(dtype=float)
+        if len(rows) == 1:
+            strain = _parse_curve_vector(
+                rows.iloc[0][strain_column], path, case_id, strain_column
+            )
+            response = _parse_curve_vector(
+                rows.iloc[0][response_column], path, case_id, response_column
+            )
+        else:
+            if rows[strain_column].map(
+                lambda value: isinstance(value, str) and value.strip().startswith(("[", "("))
+            ).any() or rows[response_column].map(
+                lambda value: isinstance(value, str) and value.strip().startswith(("[", "("))
+            ).any():
+                raise ValueError(
+                    f"Curve {case_id!r} mixes vector-valued CSV cells with long-table rows"
+                )
+            rows = rows.sort_values(strain_column, kind="stable")
+            strain = pd.to_numeric(rows[strain_column], errors="raise").to_numpy(dtype=float)
+            response = pd.to_numeric(rows[response_column], errors="raise").to_numpy(dtype=float)
+        if len(strain) != len(response):
+            raise ValueError(
+                f"Curve {case_id!r} has {len(strain)} {strain_column} samples but "
+                f"{len(response)} {response_column} samples"
+            )
         if len(strain) < 2:
             raise ValueError(f"Curve {case_id!r} must have at least two samples")
         if np.any(~np.isfinite(strain)) or np.any(~np.isfinite(response)):

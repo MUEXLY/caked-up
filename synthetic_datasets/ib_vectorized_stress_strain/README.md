@@ -31,6 +31,12 @@ same application-domain coordinate share one latent kappa value, while every
 stress sample contributes a likelihood term to the emulator fit and
 calibration.
 
+The reader also accepts one CSV row per curve when `true_strain` and
+`true_stress` are quoted JSON arrays (for example, `"[0.02, 0.08, 0.15]"` and
+`"[120.0, 180.0, 240.0]"`). The two arrays must have equal lengths within a
+curve; their lengths may differ between curves. Domain and theta fields remain
+scalar. This avoids passing serialized vectors to the legacy `float()` parser.
+
 The curve-mode IB path supports basis projection and weighted sensitivity
 projection without the sensitivity-split `lambda` option. It currently fixes
 theta at the configured fixed value, as the existing vector-response workflow

@@ -130,7 +130,9 @@ def main(config_path="config.json"):
     with open(config_path, 'r') as f:
             config = json.load(f)
 
-    if config.get("input_settings", {}).get("input_format") == "stress_strain_curves_long":
+    input_settings = config.get("input_settings", {})
+    curve_format = input_settings.get("input_format")
+    if curve_format in {"stress_strain_curves_long", "stress_strain_curves", "ragged_curves"} or "curve_long_format" in input_settings:
         try:
             from .curve_mode import run_curve_calibration
         except ImportError:
