@@ -1,52 +1,59 @@
-# IB vector-response stress–strain diagnostic
+# IB ragged stress–strain diagnostic
 
-This dataset contains full, paired stress–strain vectors over a two-coordinate
-application domain. It tests IB with 12 conditions (3 strain rates × 4
-temperatures). Each condition has 8 simulator curves over the hardening
-exponent range and one noisy observation curve. Each curve has 16 paired
-samples.
+This dataset exercises IB with vector-valued observations and simulations whose
+curves can have different native sample counts. It contains 12 observation
+conditions (3 strain rates × 4 temperatures) and 96 simulator curves (8
+hardening-exponent values per condition). Each individual curve has paired
+`true_strain` and `true_stress` samples, but its sample count varies from 9 to
+16. No interpolation onto a common grid is used by the calibration input.
 
-- Application domain: `strain_rate` (s$^{-1}$) and `temperature` (°C).
-- Scalar theta: `hardening_exponent`.
-- Vector outputs: 16 true-stress channels and 16 true-strain channels. Pair
-  columns by suffix, from `point_01` through `point_16`.
+The application domain is `(strain_rate, temperature)` and the scalar simulator
+parameter is `hardening_exponent`. The smooth response and kappa truth are
+diagnostic constructions, not a physical constitutive model. Strain rate,
+temperature, and the hardening exponent affect the curve shape; a known kappa
+field perturbs the exponent for the synthetic observations.
 
-The true-strain sample coordinates vary slightly by condition and exponent.
-This keeps strain a genuine varying response for the emulator, while
-preserving the ordering of samples along each curve. The [curve plot](stress_strain_curves_by_condition.png)
-overlays all simulator curves at each condition, noise-free observation truth,
-and noisy measurements:
+## Input format
 
-![Stress–strain curves by condition](stress_strain_curves_by_condition.png)
+The ready-to-run [`config.json`](config.json) selects
+`input_format: "stress_strain_curves_long"` and reads:
 
-The response functions are smooth and hardening-like, but intentionally do not
-encode a physical constitutive law. A small known kappa field perturbs the
-baseline exponent for observation curves. IB treats the 32 outputs as
-independent GP channels that share theta and kappa; it does not model
-cross-channel covariance.
+- `modelData/curves.csv`: `curve_id`, both domain columns, theta, strain, and
+  stress;
+- `observationData/curves.csv`: `curve_id`, both domain columns, strain, and
+  stress.
 
-The known synthetic kappa correction over strain rate and temperature is shown
-in [known_kappa_surface.png](known_kappa_surface.png). Black points mark the
-12 observation conditions. The correction is defined as
-`0.035 sin(2π u_rate) cos(π u_temperature)`, where both coordinates are scaled
-to `[0, 1]` over their configured ranges.
+Each `curve_id` is one curve. Its domain and (for simulations) theta values
+must remain constant across rows. Samples are sorted by true strain and that
+coordinate must be strictly increasing. Stress and strain are paired on each
+row. Different curve IDs may have different row counts. Curves sharing the
+same application-domain coordinate share one latent kappa value, while every
+stress sample contributes a likelihood term to the emulator fit and
+calibration.
 
-Calibration also writes `figures/kappa_recovered_surface.png` by default. It
-shows the posterior-mean kappa field evaluated over the full domain, with the
-posterior mean at observation locations marked on the surface. The grid
-resolution and number of posterior draws used to form the mean are configurable
-under `output_settings.figure_options.kappa_recovered_surface_*`.
+The curve-mode IB path supports basis projection and weighted sensitivity
+projection without the sensitivity-split `lambda` option. It currently fixes
+theta at the configured fixed value, as the existing vector-response workflow
+does. Directional physical constraints and multi-chain orchestration are not
+implemented in this specialized path yet.
 
-Input files follow the IB convention:
+Calibration writes `results/posterior_curve_predictions.csv`,
+`results/curve_calibration_trace.csv`, and
+`results/curve_calibration_summary.json`. By default it also writes
+`figures/posterior_stress_strain_curves.png`, showing observations and
+posterior predictive mean ±2 SD at each curve's native sample coordinates, and
+`figures/kappa_recovered_surface.png`, showing recovered kappa over strain
+rate and temperature. The known kappa surface and synthetic curve overview are
+provided as dataset files.
 
-- `modelData/appDomain.txt`
-- `modelData/thetaVals.txt`
-- `modelData/modelPredictions.txt` (96 rows × 32 response channels)
-- `observationData/appDomain.txt`
-- `observationData/observationData.txt` (12 rows × 32 paired channels)
+Run from the repository root with:
 
-`known_observations.csv` is long format with one row per observation curve
-sample and includes clean/noisy stress and strain values. The dense synthetic
-truth is in `known_response_surface.csv`. The ready-to-run config is
-`config.json`; run it from the repository root. Regenerate with
-`python tests/generate_ib_vectorized_stress_strain.py --overwrite`.
+```bash
+python frameworks/integrated_delta/main.py synthetic_datasets/ib_vectorized_stress_strain/config.json
+```
+
+Regenerate the data with:
+
+```bash
+python tests/generate_ib_vectorized_stress_strain.py --overwrite
+```

@@ -22,7 +22,15 @@
     ],
     "observation_baseline": 0.35
   },
-  "response_channels": {
+  "active_input_files": {
+    "simulations": "modelData/curves.csv",
+    "observations": "observationData/curves.csv"
+  },
+  "curve_sample_columns": {
+    "coordinate": "true_strain",
+    "response": "true_stress"
+  },
+  "legacy_fixed_width_channel_names": {
     "true_stress": [
       "true_stress_point_01",
       "true_stress_point_02",
@@ -60,6 +68,10 @@
       "true_strain_point_16"
     ]
   },
+  "native_curve_sample_count_range": [
+    9,
+    16
+  ],
   "nominal_true_strain_grid": [
     0.02,
     0.06,
@@ -78,7 +90,7 @@
     0.5800000000000001,
     0.62
   ],
-  "response_definition": "Each case has a 16-value true_stress vector and a paired 16-value true_strain vector. Pair channels by point suffix (point_01 through point_16). Strain sample coordinates vary slightly by condition and hardening exponent so they remain variable outputs for the IB emulator.",
+  "response_definition": "Active IB inputs are long tables with one row per native curve sample. Each row pairs true_strain and true_stress; sample counts vary by curve from 9 to 16. Strain coordinates vary slightly by condition and hardening exponent.",
   "noise_sd": {
     "true_stress_mpa": 2.5,
     "true_strain": 0.0005

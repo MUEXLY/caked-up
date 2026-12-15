@@ -63,17 +63,33 @@
   "input_settings": {
     "input_delimiter": ",",
     "input_observations_path": "./synthetic_datasets/ib_vectorized_stress_strain/observationData/",
-    "input_model_path": "./synthetic_datasets/ib_vectorized_stress_strain/modelData/"
+    "input_model_path": "./synthetic_datasets/ib_vectorized_stress_strain/modelData/",
+    "input_format": "stress_strain_curves_long",
+    "curve_long_format": {
+      "simulation_file": "curves.csv",
+      "observation_file": "curves.csv",
+      "case_id_column": "curve_id",
+      "domain_columns": [
+        "strain_rate",
+        "temperature"
+      ],
+      "theta_columns": [
+        "hardening_exponent"
+      ],
+      "sample_coordinate_column": "true_strain",
+      "response_column": "true_stress"
+    }
   },
   "label_settings": {
     "custom_labels": true,
     "theta_labels": {
-      "theta1": "hardening exponent $n$"
+      "hardening_exponent": "hardening exponent $n$"
     },
     "kappa_labels": {
       "kappa1": "$\\kappa_n$"
     },
     "observation_labels": {
+      "true_stress": "True stress (MPa; synthetic scale)",
       "obs1": "True stress sample 1",
       "obs2": "True stress sample 2",
       "obs3": "True stress sample 3",

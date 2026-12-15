@@ -130,6 +130,14 @@ def main(config_path="config.json"):
     with open(config_path, 'r') as f:
             config = json.load(f)
 
+    if config.get("input_settings", {}).get("input_format") == "stress_strain_curves_long":
+        try:
+            from .curve_mode import run_curve_calibration
+        except ImportError:
+            from curve_mode import run_curve_calibration
+        run_curve_calibration(config, config_path)
+        return
+
     if run_multichain_if_enabled(config_path, __file__, config, "IB"):
         return
 

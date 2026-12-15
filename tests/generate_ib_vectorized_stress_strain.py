@@ -90,8 +90,18 @@ def build_config(output: Path):
     config.update({
         "input_settings": {
             "input_delimiter": ",",
+            "input_format": "stress_strain_curves_long",
             "input_observations_path": f"./{rel}/observationData/",
             "input_model_path": f"./{rel}/modelData/",
+            "curve_long_format": {
+                "simulation_file": "curves.csv",
+                "observation_file": "curves.csv",
+                "case_id_column": "curve_id",
+                "domain_columns": ["strain_rate", "temperature"],
+                "theta_columns": ["hardening_exponent"],
+                "sample_coordinate_column": "true_strain",
+                "response_column": "true_stress",
+            },
         },
         "calibration_settings": {
             "N_mcmc": 1200,
@@ -136,9 +146,10 @@ def build_config(output: Path):
         },
         "label_settings": {
             "custom_labels": True,
-            "theta_labels": {"theta1": "hardening exponent $n$"},
+            "theta_labels": {"hardening_exponent": "hardening exponent $n$"},
             "kappa_labels": {"kappa1": "$\\kappa_n$"},
             "observation_labels": {
+                "true_stress": "True stress (MPa; synthetic scale)",
                 **{
                     f"obs{index + 1}": f"True stress sample {index + 1}"
                     for index in range(len(TRUE_STRAIN_GRID))
@@ -226,9 +237,13 @@ def plot_observation_curves(
                 np.linspace(0.15, 0.85, len(theta_order))
             )
             for curve_index, simulation_index in enumerate(theta_order):
+                sample_count = 9 + (simulation_index * 7 % 8)
+                native = np.unique(np.rint(np.linspace(
+                    0, len(sim_strain[simulation_index]) - 1, sample_count
+                )).astype(int))
                 axis.plot(
-                    sim_strain[simulation_index],
-                    sim_stress[simulation_index],
+                    sim_strain[simulation_index, native],
+                    sim_stress[simulation_index, native],
                     color=colors[curve_index],
                     alpha=0.48,
                     lw=1.0,
@@ -239,7 +254,11 @@ def plot_observation_curves(
                 )
             axis.plot(clean_strain[index], clean_stress[index], color="black", lw=2,
                       label="Noise-free observation truth")
-            axis.scatter(observed_strain[index], observed_stress[index], color="tab:blue",
+            sample_count = 9 + (index * 7 % 8)
+            native = np.unique(np.rint(np.linspace(
+                0, len(observed_strain[index]) - 1, sample_count
+            )).astype(int))
+            axis.scatter(observed_strain[index, native], observed_stress[index, native], color="tab:blue",
                          s=19, alpha=0.8, label="Noisy observations")
             axis.set_title(
                 f"Rate = {rate:.3g} s$^{{-1}}$, T = {temperature:.0f} °C"
@@ -378,6 +397,39 @@ def generate(output=DEFAULT_OUTPUT, overwrite=False):
     _write_table(
         observations / "observationData.txt", response_channel_names, observation_response
     )
+
+    # The active IB input is long format. Each curve retains its own native
+    # sample count; stress and strain remain paired on each row.
+    def curve_rows(domains, stresses, strains, theta_values=None, prefix="curve"):
+        rows = []
+        for curve_index, (domain_values, stress_values, strain_values) in enumerate(
+            zip(domains, stresses, strains)
+        ):
+            count = 9 + (curve_index * 7 % 8)  # varying native lengths: 9–16
+            selected = np.unique(np.rint(np.linspace(0, len(strain_values) - 1, count)).astype(int))
+            for sample_index in selected:
+                row = {
+                    "curve_id": f"{prefix}_{curve_index + 1:03d}",
+                    "strain_rate": float(domain_values[0]),
+                    "temperature": float(domain_values[1]),
+                    "true_strain": float(strain_values[sample_index]),
+                    "true_stress": float(stress_values[sample_index]),
+                }
+                if theta_values is not None:
+                    row["hardening_exponent"] = float(theta_values[curve_index])
+                rows.append(row)
+        return rows
+
+    model_rows = curve_rows(sim_domain, sim_stress, sim_strain, sim_theta, "sim")
+    observation_rows = curve_rows(obs_domain, observed_stress, observed_strain, None, "obs")
+    model_table = model / "curves.csv"
+    observation_table = observations / "curves.csv"
+    for destination, rows in ((model_table, model_rows), (observation_table, observation_rows)):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
     _write_table(
         output / "known_observations.csv",
         ["strain_rate", "temperature", "hardening_exponent_true", "kappa", "sample_index", "true_strain_clean", "true_strain_observed", "true_stress_clean", "true_stress_observed", "strain_noise", "stress_noise"],
@@ -422,12 +474,21 @@ def generate(output=DEFAULT_OUTPUT, overwrite=False):
             "temperature_C": list(TEMPERATURE_BOUNDS),
         },
         "theta": {"name": "hardening_exponent", "bounds": list(THETA_BOUNDS), "observation_baseline": THETA_BASE},
-        "response_channels": {
+        "active_input_files": {
+            "simulations": "modelData/curves.csv",
+            "observations": "observationData/curves.csv",
+        },
+        "curve_sample_columns": {
+            "coordinate": "true_strain",
+            "response": "true_stress",
+        },
+        "legacy_fixed_width_channel_names": {
             "true_stress": stress_channel_names,
             "true_strain": strain_channel_names,
         },
+        "native_curve_sample_count_range": [9, 16],
         "nominal_true_strain_grid": TRUE_STRAIN_GRID.tolist(),
-        "response_definition": "Each case has a 16-value true_stress vector and a paired 16-value true_strain vector. Pair channels by point suffix (point_01 through point_16). Strain sample coordinates vary slightly by condition and hardening exponent so they remain variable outputs for the IB emulator.",
+        "response_definition": "Active IB inputs are long tables with one row per native curve sample. Each row pairs true_strain and true_stress; sample counts vary by curve from 9 to 16. Strain coordinates vary slightly by condition and hardening exponent.",
         "noise_sd": {
             "true_stress_mpa": float(stress_noise_sd),
             "true_strain": float(strain_noise_sd),

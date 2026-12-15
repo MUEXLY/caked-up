@@ -1018,6 +1018,8 @@ def gibbs_sigma2(
     current_sigma2=0.02**2,
     slice_width=1.0,
     max_steps_out=100,
+    emulator_x_obs=None,
+    observation_case_index=None,
 ):
     """Draw sigma2 from its exact heteroskedastic likelihood conditional."""
     y_obs = np.asarray(y_obs, dtype=float)
@@ -1034,8 +1036,20 @@ def gibbs_sigma2(
     ).copy()
     a = np.broadcast_to(np.asarray(a, dtype=float), (y_obs.shape[1],)).copy()
     b = np.broadcast_to(np.asarray(b, dtype=float), (y_obs.shape[1],)).copy()
-    if len(x_obs) != len(y_obs) or delta.shape[1] != len(y_obs):
-        raise ValueError("Observation, domain, and kappa lengths must match")
+    if observation_case_index is None:
+        observation_case_index = np.arange(len(y_obs))
+    observation_case_index = np.asarray(observation_case_index, dtype=int)
+    if emulator_x_obs is None:
+        emulator_x_obs = x_obs[observation_case_index]
+    emulator_x_obs = np.asarray(emulator_x_obs, dtype=float)
+    if (
+        observation_case_index.shape != (len(y_obs),)
+        or emulator_x_obs.shape[0] != len(y_obs)
+        or np.any(observation_case_index < 0)
+        or np.any(observation_case_index >= len(x_obs))
+        or delta.shape[1] != len(x_obs)
+    ):
+        raise ValueError("Curve samples must map to valid kappa domain locations")
     if np.any(~np.isfinite(current_sigma2)) or np.any(current_sigma2 <= 0):
         raise ValueError("current_sigma2 must be finite and positive")
     if np.any(~np.isfinite(a)) or np.any(a <= 0) or np.any(~np.isfinite(b)) or np.any(b <= 0):
@@ -1043,16 +1057,15 @@ def gibbs_sigma2(
     if slice_width <= 0 or max_steps_out < 1:
         raise ValueError("Slice width and stepping-out limit must be positive")
 
-    residuals = np.empty_like(y_obs)
-    emulator_variances = np.empty_like(y_obs)
-    for index in range(len(y_obs)):
-        mean, variance = eta_predict(
-            x_obs[index],
-            theta + delta[:, index],
-            gp_eta,
-        )
-        residuals[index] = y_obs[index] - np.asarray(mean).reshape(-1)
-        emulator_variances[index] = np.asarray(variance).reshape(-1)
+    theta_star = theta + delta[:, observation_case_index].T
+    emulator_means, emulator_stds = gp_eta.predict(
+        np.column_stack((emulator_x_obs, theta_star)), return_std=True
+    )
+    if np.ndim(emulator_means) == 1:
+        emulator_means = np.asarray(emulator_means)[:, None]
+        emulator_stds = np.asarray(emulator_stds)[:, None]
+    residuals = y_obs - emulator_means
+    emulator_variances = np.asarray(emulator_stds) ** 2
     if (
         not np.all(np.isfinite(residuals))
         or not np.all(np.isfinite(emulator_variances))
@@ -1260,7 +1273,16 @@ def orthogonalize_kappa_field(
     return kappa - projection_strength * projected_component
 
 
-def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):
+def log_likelihood_embedded(
+    y_obs,
+    x_obs,
+    theta,
+    delta,
+    gp_eta,
+    sigma2,
+    emulator_x_obs=None,
+    observation_case_index=None,
+):
     """
     y_i ~ N( m_i , sigma2 + s_i^2 )
     where emulator provides (m_i, s_i^2)
@@ -1269,30 +1291,35 @@ def log_likelihood_embedded(y_obs, x_obs, theta, delta, gp_eta, sigma2):
     scalar_output = y_obs.ndim == 1
     if scalar_output:
         y_obs = y_obs[:, None]
+    x_obs = np.asarray(x_obs, dtype=float)
+    delta = np.asarray(delta, dtype=float)
+    if observation_case_index is None:
+        observation_case_index = np.arange(len(y_obs))
+    observation_case_index = np.asarray(observation_case_index, dtype=int)
+    if emulator_x_obs is None:
+        emulator_x_obs = x_obs[observation_case_index]
+    emulator_x_obs = np.asarray(emulator_x_obs, dtype=float)
+    if (
+        observation_case_index.shape != (len(y_obs),)
+        or emulator_x_obs.shape[0] != len(y_obs)
+        or np.any(observation_case_index < 0)
+        or np.any(observation_case_index >= len(x_obs))
+        or delta.shape[1] != len(x_obs)
+    ):
+        raise ValueError("Curve samples must map to valid kappa domain locations")
     sigma2 = np.broadcast_to(np.asarray(sigma2, dtype=float), (y_obs.shape[1],))
-    N = len(y_obs)
-    loglike = 0.0
-
-    for i in range(N):
-
-        theta_star = theta + delta[:, i]
-
-        m_i, s2_i = eta_predict(
-            x_obs[i],
-            theta_star,
-            gp_eta
-        )
-
-        total_var = sigma2 + np.asarray(s2_i).reshape(-1)
-
-        resid = y_obs[i] - np.asarray(m_i).reshape(-1)
-
-        loglike += np.sum(-0.5 * (
-            np.log(2*np.pi*total_var)
-            + resid**2 / total_var
-        ))
-
-    return loglike
+    theta_star = np.asarray(theta, dtype=float) + delta[:, observation_case_index].T
+    means, stds = gp_eta.predict(
+        np.column_stack((emulator_x_obs, theta_star)), return_std=True
+    )
+    if np.ndim(means) == 1:
+        means = np.asarray(means)[:, None]
+        stds = np.asarray(stds)[:, None]
+    total_var = sigma2[None, :] + np.asarray(stds) ** 2
+    residuals = y_obs - means
+    return float(np.sum(-0.5 * (
+        np.log(2 * np.pi * total_var) + residuals**2 / total_var
+    )))
 
 def mh_update_delta_k(
     k, delta, theta,
@@ -1304,6 +1331,8 @@ def mh_update_delta_k(
     constraints=None,
     basis=None,
     state_projection=None,
+    emulator_x_obs=None,
+    observation_case_index=None,
 ):
     No = len(x_obs)
     if basis is None:
@@ -1327,7 +1356,9 @@ def mh_update_delta_k(
         )
         physical_candidate = basis @ projected_candidate
         value = float(np.sum(log_likelihood_embedded(
-            y_obs, x_obs, theta, physical_candidate, gp_eta, sigma2
+            y_obs, x_obs, theta, physical_candidate, gp_eta, sigma2,
+            emulator_x_obs=emulator_x_obs,
+            observation_case_index=observation_case_index,
         )))
         value += gp_log_density(candidate[k], K)
         if constraints and constraints.get("enabled"):
