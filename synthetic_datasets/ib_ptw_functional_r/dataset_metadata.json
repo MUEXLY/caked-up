@@ -1,0 +1,41 @@
+{
+  "dataset": "ib_ptw_functional_r",
+  "purpose": "Synthetic reduced thermal-regime PTW calibration with one application-domain functional parameter and six global constants.",
+  "seed": 20261217,
+  "n_observation_curves": 25,
+  "native_curve_sample_count_range": [
+    17,
+    24
+  ],
+  "application_domain": {
+    "strain_rate_s-1": [
+      0.001,
+      1000.0
+    ],
+    "temperature_C": [
+      50.0,
+      1200.0
+    ]
+  },
+  "functional_parameter": {
+    "name": "r",
+    "truth": "0.009 + 0.0017 sin(2 pi u_rate) cos(pi u_temperature)"
+  },
+  "global_parameter_truth": {
+    "p": 2.8,
+    "s0": 0.016,
+    "s_inf": 0.0032,
+    "k": 0.28,
+    "gamma": 0.018,
+    "y0": 0.0048
+  },
+  "fixed_constants": {
+    "y_inf": 0.001,
+    "melting_temperature_k": 1600.0,
+    "shear_modulus_0_mpa": 80000.0,
+    "shear_modulus_temperature_slope": 0.25,
+    "reference_rate_per_s": 100000.0
+  },
+  "stress_noise_sd_mpa": 10.0,
+  "equation": "Reduced thermal PTW branch; r replaces the conventional initial-hardening-rate symbol theta. Unlisted high-rate and high-temperature yield terms are fixed or omitted as documented in README.md."
+}

@@ -132,6 +132,13 @@ def main(config_path="config.json"):
 
     input_settings = config.get("input_settings", {})
     curve_format = input_settings.get("input_format")
+    if curve_format == "ptw_koh_curves":
+        try:
+            from .ptw_mode import run_ptw_calibration
+        except ImportError:
+            from ptw_mode import run_ptw_calibration
+        run_ptw_calibration(config)
+        return
     if curve_format in {"stress_strain_curves_long", "stress_strain_curves", "ragged_curves"} or "curve_long_format" in input_settings:
         try:
             from .curve_mode import run_curve_calibration

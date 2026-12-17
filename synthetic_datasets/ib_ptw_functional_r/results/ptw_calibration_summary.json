@@ -1,0 +1,25 @@
+{
+  "model": "reduced thermal-regime PTW",
+  "global_parameters": [
+    "p",
+    "s0",
+    "s_inf",
+    "k",
+    "gamma",
+    "y0"
+  ],
+  "functional_parameter": "r(strain_rate, temperature)",
+  "orthogonalization": "weighted sensitivity projection against all six global-parameter sensitivities",
+  "lambda": 10.0,
+  "lambda_role": "scales the projected r-field log-SD by 1/sqrt(lambda)",
+  "observation_curves": 25,
+  "observation_samples": 516,
+  "posterior_mean_sigma_mpa": 10.398622129961323,
+  "fixed_constants": {
+    "y_inf": 0.001,
+    "melting_temperature_k": 1600.0,
+    "shear_modulus_0_mpa": 80000.0,
+    "shear_modulus_temperature_slope": 0.25,
+    "reference_rate_per_s": 100000.0
+  }
+}

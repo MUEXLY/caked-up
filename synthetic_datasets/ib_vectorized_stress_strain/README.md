@@ -1,65 +1,90 @@
-# IB ragged stress–strain diagnostic
+# Synthetic PTW curves with functional hardening rate
 
-This dataset exercises IB with vector-valued observations and simulations whose
-curves can have different native sample counts. It contains 12 observation
-conditions (3 strain rates × 4 temperatures) and 96 simulator curves (8
-hardening-exponent values per condition). Each individual curve has paired
-`true_strain` and `true_stress` samples, but its sample count varies from 9 to
-16. No interpolation onto a common grid is used by the calibration input.
+This dataset is a diagnostic calibration problem for the reduced
+thermal-activation branch of the Preston–Tonks–Wallace (PTW) flow-stress
+model. It uses 25 application-domain conditions over strain rate and
+temperature. Each curve retains its native number of strain/stress samples
+(17–24), and the curve CSV stores one numeric stress sample per row.
 
-The application domain is `(strain_rate, temperature)` and the scalar simulator
-parameter is `hardening_exponent`. The smooth response and kappa truth are
-diagnostic constructions, not a physical constitutive model. Strain rate,
-temperature, and the hardening exponent affect the curve shape; a known kappa
-field perturbs the exponent for the synthetic observations.
+The calibration estimates six material constants globally,
+\(q=(p,s_0,s_\infty,k,\gamma,y_0)\), and estimates the initial hardening rate
+\(r(\dot\epsilon,T)\) as a GP field over the two-dimensional application
+domain. In standard PTW notation, the initial hardening rate is commonly
+written \(\theta\); PTW_Mod1 uses \(r\) for a different quantity, its
+strain-rate transition width. This synthetic reduced model uses \(r\) for the
+initial hardening rate as requested.
 
-## Input format
+## Forward model
 
-The ready-to-run [`config.json`](config.json) selects
-`input_format: "stress_strain_curves_long"` and reads:
+The synthetic fixed constants are \(y_\infty=0.001\), \(T_m=1600\,K\),
+\(G_0=80{,}000\,MPa\), \(\alpha=0.25\), and
+\(\dot\xi=10^5\,s^{-1}\). For temperature \(T_C\),
+\(\widehat T=(T_C+273.15)/T_m\) and
+\(G(T)=G_0(1-\alpha\widehat T)\). The thermal activation argument is
 
-- `modelData/curves.csv`: `curve_id`, both domain columns, theta, strain, and
-  stress;
-- `observationData/curves.csv`: `curve_id`, both domain columns, strain, and
-  stress.
+\[
+a = k\widehat T\log\left(\frac{\gamma\dot\xi}{\dot\epsilon}\right),
+\qquad
+\widehat\tau_y=y_0-(y_0-y_\infty)\operatorname{erf}(a),
+\qquad
+\widehat\tau_s=s_0-(s_0-s_\infty)\operatorname{erf}(a).
+\]
 
-Each `curve_id` is one curve. Its domain and (for simulations) theta values
-must remain constant across rows. Samples are sorted by true strain and that
-coordinate must be strictly increasing. Stress and strain are paired on each
-row. Different curve IDs may have different row counts. Curves sharing the
-same application-domain coordinate share one latent kappa value, while every
-stress sample contributes a likelihood term to the emulator fit and
-calibration.
+With \(R=(\widehat\tau_s-\widehat\tau_y)/(s_0-\widehat\tau_y)\), flow stress
+at strain \(\epsilon\) is
 
-The reader also accepts one CSV row per curve when `true_strain` and
-`true_stress` are quoted JSON arrays (for example, `"[0.02, 0.08, 0.15]"` and
-`"[120.0, 180.0, 240.0]"`). The two arrays must have equal lengths within a
-curve; their lengths may differ between curves. Domain and theta fields remain
-scalar. This avoids passing serialized vectors to the legacy `float()` parser.
+\[
+\widehat\tau = \widehat\tau_s + \frac{s_0-\widehat\tau_y}{p}
+\log\!\left[1-(1-e^{-pR})\exp\!\left(-\frac{p r\epsilon}
+{(s_0-\widehat\tau_y)(e^{pR}-1)}\right)\right],
+\qquad \sigma=2G(T)\widehat\tau.
+\]
 
-The curve-mode IB path supports basis projection and weighted sensitivity
-projection without the sensitivity-split `lambda` option. It currently fixes
-theta at the configured fixed value, as the existing vector-response workflow
-does. Directional physical constraints and multi-chain orchestration are not
-implemented in this specialized path yet.
+The implementation uses the Voce limit as \(p\to0\) to avoid numerical loss
+of precision. The chosen rate range (\(10^{-3}\) to \(10^3\,s^{-1}\)) stays
+below the fixed transition scale \(\gamma\dot\xi\) at the true \(\gamma\).
+The high-rate phonon-drag terms are therefore omitted. Other PTW terms are
+held fixed as listed above and in `dataset_metadata.json`.
 
-Calibration writes `results/posterior_curve_predictions.csv`,
-`results/curve_calibration_trace.csv`, and
-`results/curve_calibration_summary.json`. By default it also writes
-`figures/posterior_stress_strain_curves.png`, showing observations and
-posterior predictive mean ±2 SD at each curve's native sample coordinates, and
-`figures/kappa_recovered_surface.png`, showing recovered kappa over strain
-rate and temperature. The known kappa surface and synthetic curve overview are
-provided as dataset files.
+## Bayesian calibration
 
-Run from the repository root with:
+For observed sample \(j\) in curve \(i\),
+
+\[
+y_{ij}=\sigma(\epsilon_{ij},\dot\epsilon_i,T_i;
+r(\dot\epsilon_i,T_i),q)+e_{ij},
+\qquad e_{ij}\sim\mathcal N(0,\sigma_e^2).
+\]
+
+The six global constants have bounded uniform priors with PTW inequality
+constraints; their bounds and initial values are in `config.json`. The log of
+the functional \(r\) field has an RBF GP prior. The sampler updates the six
+constants jointly with that field and residual noise. It evaluates the
+analytic PTW simulator directly and uses no additive model-discrepancy GP.
+
+Weighted orthogonality constructs the sensitivity directions of all six
+global constants at the reference parameter vector, then projects the
+functional \(r\) field against directions that can reproduce those global
+parameter effects. The configured \(\lambda=10\) scales the projected
+log-\(r\) GP standard deviation by \(1/\sqrt{\lambda}\). The projection is
+fixed at the initial reference constants, matching the framework's existing
+fixed-reference sensitivity construction.
+
+Run from the repository root:
 
 ```bash
 python frameworks/integrated_delta/main.py synthetic_datasets/ib_vectorized_stress_strain/config.json
 ```
 
-Regenerate the data with:
+The run writes global-parameter posterior summaries, the posterior \(r\) field
+at observed conditions, calibration traces, posterior predictive curves, and
+recovered and true \(r\)-surface figures under the configured `results/` and
+`figures/` directories. Regenerate the dataset with:
 
 ```bash
-python tests/generate_ib_vectorized_stress_strain.py --overwrite
+python tests/generate_ib_ptw_functional_r.py --overwrite
 ```
+
+The observation input is `observationData/curves.csv`: `curve_id`, strain rate,
+temperature, true strain, and true stress. Different curve IDs may contain
+different numbers of rows; stress and strain are paired within each curve.
