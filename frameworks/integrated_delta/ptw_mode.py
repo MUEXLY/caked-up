@@ -11,7 +11,10 @@ matplotlib.use("Agg", force=True)
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from scipy.special import erf
+from scipy.stats import gaussian_kde, invgamma
 
 try:
     from .curve_mode import _read_curve_cases
@@ -202,6 +205,143 @@ def _plot_r_surfaces(rate_grid, temperature_grid, recovered, truth, domains, obs
         figure.colorbar(surface, ax=axis, shrink=0.68, pad=0.08, label="r")
     figure.suptitle("PTW initial hardening rate over the application domain")
     figure.tight_layout()
+    figure.savefig(output_path, dpi=170, bbox_inches="tight")
+    plt.close(figure)
+
+
+PTW_PARAMETER_LABELS = {
+    "p": r"$p$",
+    "s0": r"$s_0$",
+    "s_inf": r"$s_\infty$",
+    "k": r"$k$",
+    "gamma": r"$\gamma$",
+    "y0": r"$y_0$",
+}
+
+
+def _prior_marginal_samples(bounds, y_inf, n_samples, rng):
+    """Draw from the global-parameter prior: uniform on bounds, truncated by the PTW inequalities.
+
+    Mirrors ``_parameter_valid`` so the plotted prior matches what the sampler enforces.
+    """
+    draws = rng.uniform(bounds[:, 0], bounds[:, 1], size=(n_samples, bounds.shape[0]))
+    p, s0, s_inf, k, gamma, y0 = draws.T
+    valid = (p > 0) & (k > 0) & (gamma > 0) & (s0 > y0) & (y0 > y_inf) & (s0 > s_inf) & (s_inf > y_inf)
+    return draws[valid]
+
+
+def _posterior_density(draws, grid):
+    """Gaussian KDE of posterior draws on ``grid``; None if the chain has no spread."""
+    draws = np.asarray(draws, dtype=float)
+    if draws.size < 2 or np.ptp(draws) <= 0:
+        return None
+    try:
+        return gaussian_kde(draws)(grid)
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+
+
+def _draw_density_panel(axis, grid, posterior_draws, label, prior_density=None, prior_histogram=None, truth=None):
+    if prior_histogram is not None:
+        density, edges = prior_histogram
+        axis.stairs(density, edges, fill=True, color="tab:orange", alpha=0.30)
+    if prior_density is not None:
+        axis.fill_between(grid, prior_density, color="tab:orange", alpha=0.30)
+    posterior = _posterior_density(posterior_draws, grid)
+    if posterior is not None:
+        axis.plot(grid, posterior, color="tab:blue", lw=1.8)
+        axis.fill_between(grid, posterior, color="tab:blue", alpha=0.20)
+    else:
+        axis.axvline(float(np.mean(posterior_draws)), color="tab:blue", lw=1.8)
+    if truth is not None:
+        axis.axvline(float(truth), color="black", ls="--", lw=1.4)
+    axis.set_xlim(grid[0], grid[-1])
+    axis.set_ylim(bottom=0)
+    axis.set_xlabel(label)
+    axis.set_ylabel("Density")
+    axis.grid(alpha=0.25)
+    axis.ticklabel_format(axis="x", style="sci", scilimits=(-3, 4))
+
+
+def _draw_r_surface_panel(figure, position, rate_grid, temperature_grid, values, lower, upper, domains, observed_r, title):
+    mesh_rate, mesh_temperature = np.meshgrid(np.log10(rate_grid), temperature_grid, indexing="xy")
+    axis = figure.add_subplot(position, projection="3d")
+    surface = axis.plot_surface(mesh_rate, mesh_temperature, values, cmap="viridis", vmin=lower, vmax=upper, linewidth=0, alpha=0.9)
+    axis.scatter(np.log10(domains[:, 0]), domains[:, 1], observed_r, color="black", s=20, depthshade=False, label="Observed conditions")
+    axis.set_zlim(lower, upper)
+    axis.set_xlabel("log₁₀ strain rate (s⁻¹)")
+    axis.set_ylabel("Temperature (°C)")
+    axis.set_zlabel("Initial hardening rate r")
+    axis.set_title(title)
+    axis.view_init(elev=25, azim=-130)
+    axis.legend(fontsize="small")
+    figure.colorbar(surface, ax=axis, shrink=0.68, pad=0.08, label="r")
+
+
+def _plot_ptw_prior_posterior(
+    names, bounds, y_inf, q_draws, noise_draws, noise_shape, noise_scale,
+    truth_globals, truth_noise_sd, rate_grid, temperature_grid, recovered_surface,
+    truth_surface, domains, observed_r, output_path, seed,
+):
+    """Prior/posterior densities for every sampled scalar plus the functional r surface.
+
+    Scalars (six global PTW constants and the noise SD) get marginal prior and
+    posterior densities. The functional r field has no scalar density, so it is
+    shown as the posterior-mean surface (with the synthetic truth when known).
+    """
+    rng = np.random.default_rng(seed)
+    prior_draws = _prior_marginal_samples(bounds, y_inf, 400_000, rng)
+    truth_globals = truth_globals or {}
+
+    figure = plt.figure(figsize=(16, 13))
+    grid_spec = figure.add_gridspec(3, 4, height_ratios=[1.0, 1.0, 1.6])
+
+    for index, name in enumerate(names):
+        axis = figure.add_subplot(grid_spec[index // 4, index % 4])
+        lower, upper = float(bounds[index, 0]), float(bounds[index, 1])
+        grid = np.linspace(lower, upper, 400)
+        histogram = np.histogram(prior_draws[:, index], bins=60, range=(lower, upper), density=True)
+        _draw_density_panel(
+            axis, grid, q_draws[:, index], PTW_PARAMETER_LABELS.get(name, name),
+            prior_histogram=histogram, truth=truth_globals.get(name),
+        )
+
+    sigma_draws = np.sqrt(np.asarray(noise_draws, dtype=float))
+    sigma_upper = max(2.0 * float(np.quantile(sigma_draws, 0.999)), 1e-6)
+    if truth_noise_sd is not None:
+        sigma_upper = max(sigma_upper, 2.0 * float(truth_noise_sd))
+    sigma_grid = np.linspace(1e-6, sigma_upper, 400)
+    # sigma^2 ~ InvGamma(shape, scale) => density of sigma is 2 sigma f(sigma^2)
+    sigma_prior = 2.0 * sigma_grid * invgamma(a=noise_shape, scale=noise_scale).pdf(sigma_grid**2)
+    noise_axis = figure.add_subplot(grid_spec[len(names) // 4, len(names) % 4])
+    _draw_density_panel(
+        noise_axis, sigma_grid, sigma_draws, r"$\sigma$ (MPa)",
+        prior_density=sigma_prior, truth=truth_noise_sd,
+    )
+
+    legend_axis = figure.add_subplot(grid_spec[(len(names) + 1) // 4, (len(names) + 1) % 4])
+    legend_axis.axis("off")
+    handles = [
+        Patch(facecolor="tab:orange", alpha=0.30, label="Prior"),
+        Line2D([0], [0], color="tab:blue", lw=1.8, label="Posterior"),
+    ]
+    if truth_globals or truth_noise_sd is not None:
+        handles.append(Line2D([0], [0], color="black", ls="--", lw=1.4, label="Synthetic truth"))
+    legend_axis.legend(handles=handles, loc="center", fontsize="large", frameon=False)
+
+    recovered = np.asarray(recovered_surface).reshape(len(temperature_grid), len(rate_grid))
+    truth = None if truth_surface is None else np.asarray(truth_surface).reshape(len(temperature_grid), len(rate_grid))
+    bounds_source = [recovered] if truth is None else [recovered, truth]
+    z_lower = float(min(values.min() for values in bounds_source))
+    z_upper = float(max(values.max() for values in bounds_source))
+    if truth is None:
+        _draw_r_surface_panel(figure, grid_spec[2, 1:3], rate_grid, temperature_grid, recovered, z_lower, z_upper, domains, observed_r, "Posterior mean")
+    else:
+        _draw_r_surface_panel(figure, grid_spec[2, 0:2], rate_grid, temperature_grid, truth, z_lower, z_upper, domains, observed_r, "Synthetic truth")
+        _draw_r_surface_panel(figure, grid_spec[2, 2:4], rate_grid, temperature_grid, recovered, z_lower, z_upper, domains, observed_r, "Posterior mean")
+
+    figure.suptitle("PTW calibration: prior and posterior of calibrated parameters; functional r surface")
+    figure.tight_layout(rect=(0, 0, 1, 0.97))
     figure.savefig(output_path, dpi=170, bbox_inches="tight")
     plt.close(figure)
 
@@ -418,6 +558,17 @@ def run_ptw_calibration(config):
                 rate_grid, temperature_grid, surface_mean[0], truth_surface[0],
                 unique_domains, r_chain[posterior].mean(axis=0),
                 figures_dir / "ptw_r_truth_vs_recovered_surface.png",
+            )
+        figure_options = output.get("figure_options", {})
+        if figure_options.get("ptw_prior_posterior", True):
+            _plot_ptw_prior_posterior(
+                names, bounds, float(fixed["y_inf"]), q_chain[posterior], noise_chain[posterior],
+                noise_shape, noise_scale, ptw.get("truth_global_parameters"), ptw.get("truth_noise_sd"),
+                rate_grid, temperature_grid, surface_mean[0],
+                None if truth_surface is None else truth_surface[0],
+                unique_domains, r_chain[posterior].mean(axis=0),
+                figures_dir / figure_options.get("ptw_prior_posterior_filename", "ptw_prior_posterior_densities.png"),
+                seed + 1,
             )
 
     summary = {

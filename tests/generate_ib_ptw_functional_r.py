@@ -27,6 +27,7 @@ STRAIN_RATE_RANGE = (1e-3, 1e3)
 TEMPERATURE_RANGE_C = (50.0, 1200.0)
 R_BASE = 0.009
 R_AMPLITUDE = 0.0017
+NOISE_SD = 10.0
 TRUE_GLOBALS = {"p": 2.8, "s0": 0.016, "s_inf": 0.0032, "k": 0.28, "gamma": 0.018, "y0": 0.0048}
 FIXED_CONSTANTS = {
     "y_inf": 0.001,
@@ -90,6 +91,8 @@ def _base_config(output):
             "noise_prior": {"shape": 2.0, "scale": 100.0, "initial_sd": 12.0},
             "progress_interval": 50,
             "truth_field_settings": {"base": R_BASE, "amplitude": R_AMPLITUDE},
+            "truth_global_parameters": TRUE_GLOBALS,
+            "truth_noise_sd": NOISE_SD,
         },
         "output_settings": {
             "figures_path": f"./{rel}/figures/" if output.is_relative_to(ROOT) else str(output / "figures"),
@@ -127,7 +130,7 @@ def generate(output=DEFAULT_OUTPUT, overwrite=False):
     rates = np.geomspace(*STRAIN_RATE_RANGE, 5)
     temperatures = np.linspace(*TEMPERATURE_RANGE_C, 5)
     strain_grid = np.linspace(0.015, 0.65, 24)
-    noise_sd = 10.0
+    noise_sd = NOISE_SD
     rows = []
     truth_rows = []
     curve_index = 0
